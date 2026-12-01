@@ -207,6 +207,12 @@ command.def public target(@inkling_execution) @inkling_hook_head() launch(%param
   kernel.launch @inkling_capture_rows(%i200064, %i0, %i0, %metadata, %logits, %residual) : (index, index, index, buffer, buffer, buffer)
   }
   kernel.launch @inkling_sample_stats[%sel_rows](%sel_rows, %i200064, %metadata, %logits, %scratch) : [index](index, index, buffer, buffer, buffer)
+  %shards = config.get @inkling.shards : index
+  %sharded = index.cmp ugt, %shards, %i1 : index
+  // %ab is unread after the last visit, so reducing it changes no output.
+  scf.if %sharded {
+  command.launch @inkling_peer_reduce[%i0](%ab, %peer_out, %peer_in, %flags, %span_table) : [index](buffer, buffer, buffer, buffer, buffer)
+  }
   kernel.launch @inkling_sample_draw[%sel_rows](%sel_rows, %i200064, %metadata, %logits, %scratch) : [index](index, index, buffer, buffer, buffer)
   kernel.launch @inkling_sample_rows[%sel_rows](%sel_rows, %i200064, %metadata, %logits, %outputs, %scratch) : [index](index, index, buffer, buffer, buffer, buffer)
   command.return
