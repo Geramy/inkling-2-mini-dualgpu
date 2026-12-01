@@ -3,37 +3,51 @@
 // Ordinal 0 of the declared storage table is this card's published partial,
 // ordinal 1 is the peer's, and ordinal 2 is the whole ordering reservation: one
 // 4096 byte page a shard, slot i at i * 4096. Word 0 of a slot is that card's
-// PUBLISHED count and word 1 its CONSUMED count. The hosting service fills the
-// entire reservation with zero and holds publication until every shard has done
-// so, so both words of every slot are zero before any request is admitted. This
-// program therefore primes nothing: a card's own store is ordered within that
-// card but not against a peer that has not primed yet, so the only place that
-// ordering can be established is before admission, which is not here.
+// PUBLISHED count; word 1 held a CONSUMED count that the slot-per-step layout
+// below made unnecessary, and no card raises it now. The hosting service fills
+// the entire reservation with zero and holds publication until every shard has
+// done so, so both words of every slot are zero before a request is admitted.
+// This program therefore primes nothing: a card's own store is ordered within
+// that card but not against a peer that has not primed yet, so the only place
+// that ordering can be established is before admission, which is not here.
 //
-// A reduce is four steps, in this order:
+// THE RING MOVES EVERY PARTIAL TO EVERY CARD IN (shards - 1) STEPS. A card can
+// read exactly one peer - its ring predecessor - because that is all the hosting
+// service reserves and binds (serve/server/model_registration.c: two regions,
+// this shard's and (shard + count - 1) % count). So the partials travel rather
+// than being read in place. A region half holds shards-1 slots and step k uses
+// slot k:
 //
-//   1. wait until every peer's CONSUMED has reached my published count
-//   2. write my partial into ordinal 0, raise my PUBLISHED with a release store
-//   3. wait until every peer's PUBLISHED has reached my published count
-//   4. read the peers' partials through ordinal 1, accumulate, raise my
-//      CONSUMED with a release store
+//   step 0    write MY partial into my slot 0, then gate
+//   step k>0  copy my predecessor's slot k-1 into my slot k, then gate
+//   finally   sum every shard's partial, all of which are now addressable
 //
-// STEP 1 IS THE ONE THAT IS EASY TO OMIT, and omitting it is silent corruption
-// rather than a hang. Publishing orders the peer's write against my read. It
-// says nothing about my NEXT write against the peer's read - so without step 1
-// a card that finishes a reduce and arrives at the next one overwrites its own
-// region while a slightly slower peer is still reading the previous partial out
-// of it. The peer then sums half of one reduce and half of the next. The lesson
-// generalises: reasoning about one ordering direction and not its mirror is how
-// this class of bug survives review.
+// After the last gate my own slots 0..shards-2 hold the partials of shards
+// (shard - 0) .. (shard - shards + 2) and my predecessor's slot shards-2 holds
+// the one remaining, (shard + 1) % shards. All of them, from two bound regions.
 //
-// A SINGLE-REDUCE TEST CANNOT CATCH THAT. Both counters start at zero, so step 1
-// is trivially true the first time through, and the race only appears under the
-// back-to-back chain the real model produces - two reduce points a visit over 48
-// visits. Any test of this protocol needs a two-reduce minimum as its floor.
-// This is the same structural blind spot as a destination stride that is only
-// wrong at more than one shard: correct at the scale the gate runs, wrong at the
-// scale the product runs.
+// ONE SLOT A STEP IS WHAT REMOVES THE CONSUMED HANDSHAKE from inside a reduce
+// point. Publishing orders a peer's write against my read; it says nothing about
+// my NEXT write against that peer's read, and reasoning about one ordering
+// direction and not its mirror is how this class of bug survives review. A step
+// that reused one slot would overwrite it while a slower successor was still
+// reading the previous step's payload. Distinct slots make every write within a
+// reduce point a first write.
+//
+// ACROSS reduce points the double buffer does the same job, and it needs the
+// same argument. Half h is written again only at the matching reduce point of
+// the next visit, and by then I have passed the first gate of the OTHER reduce
+// point, which observed every peer's PUBLISHED at or past my count. A peer
+// raises there only after its own accumulate of half h has run - launch order on
+// its device - so every reader of half h is finished before I touch it again.
+//
+// A SINGLE-REDUCE TEST CANNOT CATCH A MISSING MIRROR. The counters start at zero
+// and the first write of a half races with nothing, so the hazard only appears
+// under the back-to-back chain the real model produces - two reduce points a
+// visit over 48 visits. Any test of this protocol needs a two-reduce minimum as
+// its floor. This is the same structural blind spot as a destination stride that
+// is only wrong at more than one shard: correct at the scale the gate runs,
+// wrong at the scale the product runs.
 //
 // Both waits compare the SIGNED DIFFERENCE rather than the values, so they stay
 // correct when the counters wrap. At two reduce points a visit, 48 visits and
@@ -45,6 +59,28 @@
 // The waits are sequential inside one dispatch, never concurrent: two atomic
 // waiters resident on one device collapse exchange throughput by more than an
 // order of magnitude and make it bimodal.
+//
+// EVERY CARD MUST SUM IN THE SAME ORDER, not merely sum the same values. The
+// reduced value feeds the router, and two cards that disagree about a router
+// input select different experts, so the sum has to be bit-identical and
+// floating-point addition is not associative. Two independent things buy that:
+//
+//   the VALUES are equal because the payload is bf16 and is forwarded
+//   unchanged. Each card rounds only its OWN partial, once, and every other
+//   card sums that same bit pattern - which is also why the accumulate reads
+//   this card's partial back out of its own published slot instead of the f32
+//   it was narrowed from.
+//
+//   the ORDER is equal because the accumulate walks ORIGIN SHARD 0, 1, 2, ...
+//   and never arrival order. Arrival order is the ring's order, which is a
+//   different rotation of the same set on every card - the one shape that looks
+//   obviously correct here and is not. At two shards this distinction is
+//   invisible: a + b and b + a are the same f32, which is why two cards agreed
+//   while the accumulation stayed one-peer-wide.
+//
+// So nothing in the sum may be reassociated and nothing may be folded to
+// arrival order. The chain is a loop-carried dependency over ascending origin
+// for that reason, and not for a scheduling one.
 //
 // NOTHING ABOVE CHECKS THAT THE TWO CARDS AGREE ABOUT THE PACKET. The protocol
 // pairs this card's Nth reduce with the peer's Nth reduce by counter, and the
@@ -365,23 +401,31 @@ func.def public inline @inkling_peer_raise(%flags: buffer, %shard: index, %word:
   func.return
 }
 
-// THE FOUR STEPS ARE SIX LAUNCHES, and the reason is a launch boundary.
-// Raising PUBLISHED must happen after the WHOLE partial has been copied, and
-// nothing within a single launch orders one workgroup's writes against another
-// workgroup's progress - only the boundary between launches does. So the copy
-// and the raise cannot share a kernel, and neither can the accumulate and its
-// raise. Each gate is one lane because a counter is one word; the bulk steps
-// spread over the launch. All six are kernel launches inside the visit's
-// existing serial command, not submissions, so they cost what the model's other
-// 514 kernel launches cost rather than what a queue submission costs.
+// A REDUCE POINT IS 2 * (shards - 1) + 1 LAUNCHES, and the reason is a launch
+// boundary. Raising PUBLISHED must happen after the WHOLE slot has been written,
+// and nothing within a single launch orders one workgroup's writes against
+// another workgroup's progress - only the boundary between launches does. So a
+// write and the raise that advertises it cannot share a kernel. Each gate is one
+// lane because a counter is one word; the bulk steps spread over the launch.
+// They are kernel launches inside the visit's existing serial command, not
+// submissions, so they cost what the model's other 514 kernel launches cost
+// rather than what a queue submission costs.
 //
-// Mode selects the step, so one gate kernel serves all four ordering points:
-//   0  wait until every peer's CONSUMED  has reached my PUBLISHED   (step 1)
-//   1  raise my PUBLISHED                                            (step 2b)
-//   2  wait until every peer's PUBLISHED has reached my PUBLISHED    (step 3)
-//   3  raise my CONSUMED                                            (step 4b)
+// Mode selects the step, so one gate kernel serves every ordering point:
+//   1  raise my PUBLISHED
+//   2  wait until every peer's PUBLISHED has reached my PUBLISHED, then compare
+//      plans
+//   4  both, and clear this step's fault word first
+//   5  both, and keep this step's fault word
 // Each gate reads my own counter itself rather than receiving it, so no value
 // has to survive between launches.
+//
+// MODE 5 EXISTS BECAUSE THE FAULT WORD IS PER REDUCE POINT, not per rotation
+// step. Word 22 is cleared once, by the gate of step 0, and every later gate of
+// the same reduce point leaves it alone: clearing it again would discard a
+// disagreement or an expiry found at an earlier step, and the accumulate that
+// reads it runs only after the last one. At two shards there is a single gate a
+// reduce point, so mode 5 is never issued.
 kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
@@ -399,15 +443,21 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %mine_origin = func.call @inkling_peer_slot(%flags, %shard, %published_word) : (buffer, index, index) -> (offset)
   %mine = buffer.view %flags[%mine_origin] : buffer -> view<1xi32>
   %c4 = index.constant 4 : index
-  %is_fused = index.cmp eq, %mode_in, %c4 : index
+  %c5 = index.constant 5 : index
+  %is_first = index.cmp eq, %mode_in, %c4 : index
+  %is_later = index.cmp eq, %mode_in, %c5 : index
+  %is_fused = scalar.ori %is_first, %is_later : i1
   %only_raise = index.cmp eq, %mode_in, %c1 : index
   %only_wait = index.cmp eq, %mode_in, %c2 : index
   %is_raise_published = scalar.ori %only_raise, %is_fused : i1
   %is_wait_published = scalar.ori %only_wait, %is_fused : i1
+  %clears_step = scalar.ori %only_raise, %is_first : i1
   scf.if %is_raise_published {
     // Cleared at the first step of the reduce point, ahead of every await
     // that can set it. The sticky code at word 18 is never cleared.
-    func.call @inkling_peer_report(%flags, %shard, %step_word, %zero32) : (buffer, index, index, i32)
+    scf.if %clears_step {
+      func.call @inkling_peer_report(%flags, %shard, %step_word, %zero32) : (buffer, index, index, i32)
+    }
     // Published BEFORE the release store that raises PUBLISHED, so that one
     // store advertises the digest and the partial together and a peer that has
     // observed the counter has observed both.
@@ -428,7 +478,8 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   kernel.return
 }
 
-// Copies this card's partial into the region its peers read. Step 2a.
+// Copies this card's partial into slot 0 of the region its successor reads.
+// Rotation step 0.
 kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   %c1 = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -462,28 +513,85 @@ kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   kernel.return
 }
 
-// partial += peer, lane-wise over the packet's rows. Step 4a.
+// Rotation steps after the first: hands my predecessor's slot %from on to my
+// successor as my slot %to. Never issued at two shards, where one step moves
+// everything.
+//
+// THE PAYLOAD IS NOT TOUCHED, only moved. bf16 in, bf16 out, no narrowing and
+// no widening, so the bit pattern every card finally sums for a given origin is
+// the one that origin wrote - which is the first half of the bit-identity
+// argument in this file's header. A forward through f32 would re-round and give
+// each card a different value by the distance it travelled.
+kernel.def export("inkling_peer_forward") @inkling_peer_forward(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%peer: buffer, %published: buffer, %from: offset, %to: offset) {
+  %threads = index.constant 256 : index
+  %hidden = config.get @inkling.hidden : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %c2 = index.constant 2 : offset
+  %row_bytes = index.scale %hidden, %c2 : index, offset -> offset
+  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+  scf.for %w = [%lane to %hidden step %threads] {
+    %byte = index.scale %w, %c2 : index, offset -> offset
+    %off = index.add %row_origin, %byte : offset
+    %read_at = index.add %off, %from : offset
+    %write_at = index.add %off, %to : offset
+    %source = buffer.view %peer[%read_at] : buffer -> view<1xbf16>
+    %target = buffer.view %published[%write_at] : buffer -> view<1xbf16>
+    %value = view.load<volatile> %source[0] {cache_scope = system, cache_temporal = bypass} : view<1xbf16> -> bf16
+    view.store %value, %target[0] {cache_scope = system, cache_temporal = writeback} : bf16, view<1xbf16>
+  }
+  kernel.return
+}
+
+// partial = the sum of every shard's partial, lane-wise over the packet's rows.
+// The last launch of a reduce point.
 //
 // The addition is where the decomposition becomes approximate: summing a
-// contraction's terms in two groups and adding the groups is not the same bit
+// contraction's terms in groups and adding the groups is not the same bit
 // pattern as summing them in one, because floating-point addition is not
 // associative. So this is correct and token-equal in practice, never
-// bit-preserving, at more than one shard.
+// bit-preserving against a single card, at more than one shard. What it IS, and
+// has to be, is identical ACROSS the cards of a ring - see the header.
+//
+// WHERE ORIGIN j'S PARTIAL IS, from this card's seat. The ring moved it a
+// distance of d = (shard - j) mod shards steps to reach me, and step k of the
+// rotation wrote my slot k, so:
+//
+//   d < shards - 1   it is in MY region, slot d (d = 0 is my own partial)
+//   d = shards - 1   it never entered my region: it arrived at my predecessor's
+//                    slot shards-2 on the last gate, and that is where I read it
+//
+// Both %shard and %shards are configuration, so d, the slot and the choice of
+// region fold to constants when the loop below is unrolled; nothing selects a
+// buffer at runtime.
 kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: index, %bands: index) {
   %c1 = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %bands, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %peer: buffer, %own: buffer, %flags: buffer, %base: offset) {
   %c0 = index.constant 0 : index
+  %c1i = index.constant 1 : index
   %c4 = index.constant 4 : offset
   %c4i = index.constant 4 : index
   %c16 = index.constant 16 : offset
   %threads = index.constant 256 : index
   %hidden = config.get @inkling.hidden : index
   %shard = config.get @inkling.shard : index
+  %shards = config.get @inkling.shards : index
+  %packet = config.get @inkling.packet_capacity : index
+  %lane_bytes = index.constant 9216 : offset
+  %slot_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
+  %far = index.sub %shards, %c1i : index
+  %far_slot = index.sub %far, %c1i : index
+  %turn = index.add %shard, %shards : index
   %step_word = index.constant 22 : index
   %zero32 = scalar.constant 0 : i32
-  // This step's verdict, written by the gate's step 3 or by an await expiry.
+  // This reduce point's verdict, written by a gate's plan comparison or by an
+  // await expiry, at any step of the rotation.
   //
   // An ORDINARY load, not the acquire that @inkling_peer_observe uses for a
   // peer's word, and that is the whole point: this is this card's own word,
@@ -515,6 +623,8 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
   %c32 = index.constant 32 : offset
   %nan_lanes8 = vector.splati 2143289344 : vector<8xi32>
   %nan_vector8 = vector.bitcast %nan_lanes8 : vector<8xi32> to vector<8xf32>
+  %zero = scalar.constant 0.0 : f32
+  %zero8 = vector.splatf 0.0 : vector<8xf32>
   %row_bytes = index.scale %hidden, %c4 : index, offset -> offset
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %pub_row_bytes = index.scale %hidden, %c2 : index, offset -> offset
@@ -530,17 +640,32 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
     %pub_byte = index.scale %v, %c16 : index, offset -> offset
     %pub_off = index.add %pub_row_origin, %pub_byte : offset
     %pub_at = index.add %pub_off, %base : offset
-    // This card reads back its OWN narrowed partial rather than the f32 it
-    // started from, so both cards sum the same two bf16 values and stay
-    // bit-identical. Reading the f32 here would make the router see different
-    // inputs on each card.
-    %ours = buffer.view %own[%pub_at] : buffer -> view<8xbf16>
-    %theirs = buffer.view %peer[%pub_at] : buffer -> view<8xbf16>
-    %an = vector.load %ours[%c0] : view<8xbf16> -> vector<8xbf16>
-    %bn = vector.load<volatile> %theirs[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xbf16> -> vector<8xbf16>
-    %a = vector.extf %an : vector<8xbf16> to vector<8xf32>
-    %b = vector.extf %bn : vector<8xbf16> to vector<8xf32>
-    %sum = vector.addf %a, %b : vector<8xf32>
+    // ASCENDING ORIGIN SHARD, one loop-carried accumulator, never arrival
+    // order: every card adds the same values in the same sequence and lands on
+    // the same bits. This card reads back its OWN narrowed partial from its own
+    // slot 0 rather than the f32 it started from, for the same reason - reading
+    // the f32 here would make the router see a different input on each card.
+    %sum = scf.for %j = [%c0 to %shards step %c1i](%running = %zero8 : vector<8xf32>) -> (vector<8xf32>) unroll {
+      %reach = index.sub %turn, %j : index
+      %distance = index.rem %reach, %shards : index
+      %arrived = index.cmp eq, %distance, %far : index
+      %slot = scf.select %arrived, %far_slot, %distance : index
+      %slot_off = index.scale %slot, %slot_bytes : index, offset -> offset
+      %term_at = index.add %pub_at, %slot_off : offset
+      %term = scf.if %arrived -> (vector<8xf32>) {
+        %theirs = buffer.view %peer[%term_at] : buffer -> view<8xbf16>
+        %bn = vector.load<volatile> %theirs[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xbf16> -> vector<8xbf16>
+        %b = vector.extf %bn : vector<8xbf16> to vector<8xf32>
+        scf.yield %b : vector<8xf32>
+      } else {
+        %ours = buffer.view %own[%term_at] : buffer -> view<8xbf16>
+        %an = vector.load %ours[%c0] : view<8xbf16> -> vector<8xbf16>
+        %a = vector.extf %an : vector<8xbf16> to vector<8xf32>
+        scf.yield %a : vector<8xf32>
+      }
+      %grown = vector.addf %running, %term : vector<8xf32>
+      scf.yield %grown : vector<8xf32>
+    }
     // Summing row r of this card with row r of a peer that put a different
     // request there is arithmetically fine and semantically garbage.
     %value = scf.select %faulted, %nan_vector8, %sum : vector<8xf32>
@@ -557,43 +682,78 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
     %pub_byte = index.scale %w, %c2 : index, offset -> offset
     %pub_off = index.add %pub_row_origin, %pub_byte : offset
     %pub_at = index.add %pub_off, %base : offset
-    %ours = buffer.view %own[%pub_at] : buffer -> view<1xbf16>
-    %theirs = buffer.view %peer[%pub_at] : buffer -> view<1xbf16>
-    %an = view.load %ours[0] : view<1xbf16> -> bf16
-    %bn = view.load<volatile> %theirs[0] {cache_scope = system, cache_temporal = bypass} : view<1xbf16> -> bf16
-    %a = scalar.extf %an : bf16 to f32
-    %b = scalar.extf %bn : bf16 to f32
-    %sum = scalar.addf %a, %b : f32
+    %sum = scf.for %j = [%c0 to %shards step %c1i](%running = %zero : f32) -> (f32) unroll {
+      %reach = index.sub %turn, %j : index
+      %distance = index.rem %reach, %shards : index
+      %arrived = index.cmp eq, %distance, %far : index
+      %slot = scf.select %arrived, %far_slot, %distance : index
+      %slot_off = index.scale %slot, %slot_bytes : index, offset -> offset
+      %term_at = index.add %pub_at, %slot_off : offset
+      %term = scf.if %arrived -> (f32) {
+        %theirs = buffer.view %peer[%term_at] : buffer -> view<1xbf16>
+        %bn = view.load<volatile> %theirs[0] {cache_scope = system, cache_temporal = bypass} : view<1xbf16> -> bf16
+        %b = scalar.extf %bn : bf16 to f32
+        scf.yield %b : f32
+      } else {
+        %ours = buffer.view %own[%term_at] : buffer -> view<1xbf16>
+        %an = view.load %ours[0] : view<1xbf16> -> bf16
+        %a = scalar.extf %an : bf16 to f32
+        scf.yield %a : f32
+      }
+      %grown = scalar.addf %running, %term : f32
+      scf.yield %grown : f32
+    }
     %value = scf.select %faulted, %nan, %sum : f32
     view.store %value, %mine[0] : f32, view<1xf32>
   }
   kernel.return
 }
 
-// One reduce point: the four protocol steps as the six launches they require.
-// Launched twice a visit by the dispatch, which guards both on inkling.shards
-// so that at one shard none of this is in the instruction stream.
+// One reduce point: the rotation as the 2 * (shards - 1) + 1 launches it
+// requires. Launched twice a visit by the dispatch, which guards both on
+// inkling.shards so that at one shard none of this is in the instruction
+// stream.
 //
 // %partial is the buffer being reduced in place - the attention output
 // projection's partial at the first reduce point and the expert output's at the
-// second. %peer_out is ordinal 0, the region peers read from this card.
-// %peer_in is ordinal 1, where this card reads theirs. %flags is ordinal 2.
-// %spans is the dispatch's span_table, this step's plan of record, from which
-// the gate derives the digest the cards compare.
+// second. %peer_out is ordinal 0, the region this card's successor reads.
+// %peer_in is ordinal 1, its predecessor's. %flags is ordinal 2. %spans is the
+// dispatch's span_table, this step's plan of record, from which the gate derives
+// the digest the cards compare.
+//
+// AT TWO SHARDS THE LOOP IS EMPTY and this records exactly the three launches it
+// recorded before the ring generalised, with the same arguments: one step moves
+// the single peer's partial, so %half_bytes is one slot and slot 0 sits at the
+// base. Shard counts above two extend the same stream rather than taking a
+// different path through it.
 command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
+  %c1 = index.constant 1 : index
   %cap = config.get @inkling.tokens : index
   %hidden = config.get @inkling.hidden : index
+  %shards = config.get @inkling.shards : index
   %lane_span = index.constant 1024 : index
   %lane_span_less = index.constant 1023 : index
   %band_reach = index.add %hidden, %lane_span_less : index
   %bands = index.div %band_reach, %lane_span : index
   %publish_exchange = index.constant 4 : index
+  %publish_again = index.constant 5 : index
   %packet = config.get @inkling.packet_capacity : index
   %lane_bytes = index.constant 9216 : offset
-  %half_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
+  %slot_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
+  %steps = index.sub %shards, %c1 : index
+  %half_bytes = index.scale %steps, %slot_bytes : index, offset -> offset
   %base = index.scale %half, %half_bytes : index, offset -> offset
   kernel.launch @inkling_peer_copy[%cap](%partial, %peer_out, %base) : [index](buffer, buffer, offset)
   kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  scf.for %step = [%c1 to %steps step %c1] unroll {
+    %behind = index.sub %step, %c1 : index
+    %read_off = index.scale %behind, %slot_bytes : index, offset -> offset
+    %read_at = index.add %base, %read_off : offset
+    %write_off = index.scale %step, %slot_bytes : index, offset -> offset
+    %write_at = index.add %base, %write_off : offset
+    kernel.launch @inkling_peer_forward[%cap](%peer_in, %peer_out, %read_at, %write_at) : [index](buffer, buffer, offset, offset)
+    kernel.launch @inkling_peer_gate[%publish_again](%publish_again, %flags, %spans) : [index](index, buffer, buffer)
+  }
   kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_in, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
   command.return
 }

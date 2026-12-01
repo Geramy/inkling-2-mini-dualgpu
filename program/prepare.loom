@@ -522,12 +522,21 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   %smaller = scalar.cmpi ult, %maximum, %prefill : i64
   %effective = scf.select %smaller, %maximum, %prefill : i64
   // Peer exchange roots in declaration order: ordinal 0 is this card's own
-  // published expert partial and ordinal 1 is the region the hosting service
-  // adopts from its peer. One packet row of hidden state is 2304 F32 lanes, so
-  // a whole packet is 9216 bytes a row; the payload is full hidden width on
-  // every card, independent of how the expert channels divide. A single-card
-  // deployment declares neither root and keeps an empty storage table, so its
-  // preparation is exactly what it was before sharding existed.
+  // published partial and ordinal 1 is the region the hosting service adopts
+  // from its RING PREDECESSOR - exactly one peer at every shard count, because
+  // serve/server/model_registration.c reserves two regions, this shard's and
+  // (shard + count - 1) % count, and binds no others. The payload is full
+  // hidden width on every card, independent of how the expert channels divide.
+  // A single-card deployment declares neither root and keeps an empty storage
+  // table, so its preparation is exactly what it was before sharding existed.
+  //
+  // A region is 2 halves (one a reduce point) of (shards - 1) SLOTS, each slot
+  // one packet at 9216 bytes a row. One slot a rotation step is what lets the
+  // ring forward partials around all shards without a step ever overwriting a
+  // slot a successor has yet to read; kernel/peer_sync.loom owns that argument.
+  // A row of bf16 needs only 4608 bytes, so a slot is twice the width it uses;
+  // 9216 is kept because halving it would move every published offset and the
+  // two-shard instruction stream with it.
   // Ordinal 2 is the whole cross-card ordering reservation, one 4096 byte page
   // a shard, adopted at offset 0, so slot i begins at i * 4096. One root rather
   // than a pair keeps the declaration independent of the shard count and leaves
@@ -592,9 +601,11 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   %sharded = scalar.cmpi ugt, %shards, %c1_i64 : i64
   %stub_bytes = scalar.constant 256 : i64
   %lane_bytes = scalar.constant 9216 : i64
-  %one_region = scalar.muli %packet_capacity, %lane_bytes : i64
+  %slot_bytes = scalar.muli %packet_capacity, %lane_bytes : i64
+  %rotation_steps = scalar.subi %shards, %c1_i64 : i64
+  %half_bytes = scalar.muli %slot_bytes, %rotation_steps : i64
   %region_halves = scalar.constant 2 : i64
-  %full_region = scalar.muli %one_region, %region_halves : i64
+  %full_region = scalar.muli %half_bytes, %region_halves : i64
   %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
   %region_alignment = scalar.constant 256 : i64
   %flag_page = scalar.constant 4096 : i64
