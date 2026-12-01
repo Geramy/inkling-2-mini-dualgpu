@@ -7,6 +7,10 @@
 
 config.decl @inkling.packet_capacity : %value: index where [range(%value, 2, 2147483646)]
 
+config.decl @inkling.vocab_first : %value: index where [range(%value, 0, 200057)]
+
+config.decl @inkling.vocab_count : %value: index where [range(%value, 1, 200058)]
+
 func.decl @inkling_packet_identity_origin(%capacity: index) -> (offset)
 
 func.decl @inkling_packet_policy_origin(%capacity: index) -> (offset)
@@ -89,14 +93,24 @@ func.def inline @chat_sample_mode(%temperature: f32, %top_p: f32, %top_k: i32) -
   func.return %deterministic, %fast : i1, i1
 }
 
-// Columns [begin, end) of block b. 128 blocks of 1563 columns cover the 200058 columns.
+// Columns [begin, end) of block b, inside THIS CARD'S vocabulary range: the
+// head projection writes only [vocab_first, vocab_first + vocab_count) of the
+// logit row and the columns outside it belong to the peers. At one shard the
+// first column is zero and the count is the whole 200058, so the width is
+// ceil(200058 / 128) = 1563 and every span is the one the literals gave.
 func.def inline @chat_sample_span(%block: index) -> (index, index) {
-  %columns = index.constant 200058 : index
-  %width = index.constant 1563 : index
+  %first = config.get @inkling.vocab_first : index
+  %columns = config.get @inkling.vocab_count : index
+  %blocks = index.constant 128 : index
+  %c127 = index.constant 127 : index
+  %rounded = index.add %columns, %c127 : index
+  %width = index.div %rounded, %blocks : index
   %start = index.mul %block, %width : index
-  %begin = index.min %start, %columns : index
-  %next = index.add %begin, %width : index
-  %end = index.min %next, %columns : index
+  %local_begin = index.min %start, %columns : index
+  %local_next = index.add %local_begin, %width : index
+  %local_end = index.min %local_next, %columns : index
+  %begin = index.add %first, %local_begin : index
+  %end = index.add %first, %local_end : index
   func.return %begin, %end : index, index
 }
 
