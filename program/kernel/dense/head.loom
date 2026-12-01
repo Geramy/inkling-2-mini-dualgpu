@@ -10,6 +10,10 @@ func.decl @inkling_dense_rms_row(%width: index, %input: buffer, %src_origin: off
 
 config.decl @inkling.packet_capacity : %value: index where [range(%value, 2, 2147483646)]
 
+config.decl @inkling.vocab_first : %value: index where [range(%value, 0, 200057)]
+
+config.decl @inkling.vocab_count : %value: index where [range(%value, 1, 200058)]
+
 func.decl @inkling_packet_selection_origin(%capacity: index) -> (offset)
 
 // Builds the selection list. all_rows 0: the selected tokens of the packet (header word 2, selection list). all_rows 1: every live token (capture runs).
@@ -77,21 +81,31 @@ kernel.def @inkling_head_norm(%spans_cap: index) {
     %dst_origin = func.call @inkling_dense_row_origin(%d_origin, %slot_in, %d_stride) : (offset, index, index) -> (offset)
     %true = scalar.constant true : i1
     func.call @inkling_dense_rms_row(%width, %input, %src_origin, %output, %dst_origin, %weight, %true, %epsilon) : (index, buffer, offset, buffer, offset, buffer, i1, f32)
+    // Every column this card does not own, not only the lanes past the
+    // vocabulary. With the head projection narrowed to
+    // [vocab_first, vocab_first + vocab_count) the peers' columns of this row
+    // are a fresh global allocation nobody wrote, and the sampler's
+    // non-decomposable arm reads the whole row. At one shard the first column
+    // is zero and the count is the whole vocabulary, so this writes exactly
+    // the pad lanes it used to.
     %t0 = kernel.workitem.id<x> : index
-    %pad = index.sub %logit_stride, %logit_valid : index
-    %is_pad = index.cmp ult, %t0, %pad : index
-    scf.if %is_pad {
-      %inf_bits = scalar.constant -8388608 : i32
-      %bits = vector.from_elements %inf_bits : vector<1xi32>
-      %as_float = vector.bitcast %bits : vector<1xi32> to vector<1xf32>
-      %neg_inf = vector.extract %as_float[0] : vector<1xf32> -> f32
-      %row_origin = func.call @inkling_dense_row_origin(%logits_origin, %slot_in, %logit_stride) : (offset, index, index) -> (offset)
-      %stride_in = index.assume %logit_stride [range(%logit_stride, 8, 2147483647)] : index
-      %view = buffer.view %logits[%row_origin] : buffer -> view<[%stride_in]xf32>
-      %at = index.add %logit_valid, %t0 : index
-      %at_in = index.assume %at [range(%at, 0, 2147483646)] : index
-      %at_ok = index.cmp ult, %at_in, %stride_in : index
-      scf.if %at_ok {
+    %threads = index.constant 256 : index
+    %vocab_first = config.get @inkling.vocab_first : index
+    %vocab_count = config.get @inkling.vocab_count : index
+    %owned_end = index.add %vocab_first, %vocab_count : index
+    %inf_bits = scalar.constant -8388608 : i32
+    %bits = vector.from_elements %inf_bits : vector<1xi32>
+    %as_float = vector.bitcast %bits : vector<1xi32> to vector<1xf32>
+    %neg_inf = vector.extract %as_float[0] : vector<1xf32> -> f32
+    %row_origin = func.call @inkling_dense_row_origin(%logits_origin, %slot_in, %logit_stride) : (offset, index, index) -> (offset)
+    %stride_in = index.assume %logit_stride [range(%logit_stride, 8, 2147483647)] : index
+    %view = buffer.view %logits[%row_origin] : buffer -> view<[%stride_in]xf32>
+    scf.for %at = [%t0 to %stride_in step %threads] {
+      %at_in = index.assume %at [range(%at, 0, 2147483646), lt(%at, %stride_in)] : index
+      %before = index.cmp ult, %at_in, %vocab_first : index
+      %after = index.cmp uge, %at_in, %owned_end : index
+      %foreign = scalar.ori %before, %after : i1
+      scf.if %foreign {
         view.store %neg_inf, %view[%at_in] : f32, view<[%stride_in]xf32>
       }
     }

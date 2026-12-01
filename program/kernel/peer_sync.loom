@@ -597,3 +597,120 @@ command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index)
   kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_in, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
   command.return
 }
+
+// THE OUTPUT HEAD'S EXCHANGE, and the reason it is a second command rather
+// than a third launch of the one above.
+//
+// A vocabulary-split head gives each card the argmax of its OWN columns, so
+// the cards have to agree on a global (value, index) pair. @inkling_peer_reduce
+// cannot carry that: its extent is @inkling.hidden, its operator is an addf
+// over the bf16 it publishes, and that publication alone would destroy a
+// near-tie whose two logits differ below bf16's eight mantissa bits.
+//
+// What crosses instead is @sampling_key (lib/vendor/sampling.loom:42-61): the
+// logit's order-preserving f32 bits in the high half and the ONE'S COMPLEMENT
+// of the token ID in the low half. Integer maxui over that is exact,
+// associative and commutative, so the combine holds at any shard count and at
+// an uneven split, and ties resolve to the lowest token ID - which is the
+// order control/chat_sampler.loom:322-324 already relies on.
+//
+// The payload is eight bytes a sampled row. It lands in the key lane
+// prepare.loom reserves past the two hidden-state halves, so this exchange
+// cannot overwrite a partial a peer is still reading out of either of them.
+
+// Reduces this card's 128 per-block keys of every row to one and copies it
+// where the peers read it. One lane a row: this runs once a step, against 96
+// reduces of @inkling.hidden lanes in the same step.
+kernel.def export("inkling_peer_key_publish") @inkling_peer_key_publish(%rows: index) {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%scratch: buffer, %published: buffer, %base: offset) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : offset
+  %blocks = index.constant 128 : index
+  %zero64 = scalar.constant 0 : i64
+  %rows_raw = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows_raw [range(%rows_raw, 1, 16777216)] : index
+  %row = kernel.workgroup.id<x> : index
+  %n = index.mul %rows, %blocks : index
+  %keys = buffer.view %scratch[%origin] : buffer -> view<[%n]xi64>
+  %row_base = index.mul %row, %blocks : index
+  %best = scf.for %b = [%c0 to %blocks step %c1](%carry = %zero64 : i64) -> (i64) {
+    %slot_value = index.add %row_base, %b : index
+    %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+    %key = view.load %keys[%slot] : view<[%n]xi64> -> i64
+    %next = scalar.maxui %carry, %key : i64
+    scf.yield %next : i64
+  }
+  %row_byte = index.scale %row, %c8 : index, offset -> offset
+  %at = index.add %base, %row_byte : offset
+  %to = buffer.view %published[%at] : buffer -> view<1xi64>
+  // Written back to the point the peer reads from, before the release store
+  // that advertises it, for the reason @inkling_peer_copy gives.
+  view.store %best, %to[0] {cache_scope = system, cache_temporal = writeback} : i64, view<1xi64>
+  kernel.return
+}
+
+// The global key, written over block zero of the row's key partials. A global
+// maximum is at least every local one, so overwriting a single partial is
+// enough to make the sampler's own 128-way reduce
+// (control/chat_sampler.loom:318-321) select it, and nothing in the sampler
+// changes. On a poisoned step this card keeps its own key: the partials of
+// that step already carry the NaN @inkling_peer_accumulate wrote into the
+// hidden state, so the failure stays loud, and a peer that never published
+// would otherwise hand the sampler a token ID outside the vocabulary.
+kernel.def export("inkling_peer_key_combine") @inkling_peer_key_combine(%rows: index) {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%scratch: buffer, %peer: buffer, %own: buffer, %flags: buffer, %base: offset) {
+  %origin = index.constant 0 : offset
+  %c8 = index.constant 8 : offset
+  %blocks = index.constant 128 : index
+  %zero32 = scalar.constant 0 : i32
+  %shard = config.get @inkling.shard : index
+  %step_word = index.constant 22 : index
+  %verdict_origin = func.call @inkling_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
+  %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
+  %verdict = view.load %verdict_slot[0] : view<1xi32> -> i32
+  %faulted = scalar.cmpi ne, %verdict, %zero32 : i32
+  %rows_raw = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows_raw [range(%rows_raw, 1, 16777216)] : index
+  %row = kernel.workgroup.id<x> : index
+  %row_byte = index.scale %row, %c8 : index, offset -> offset
+  %at = index.add %base, %row_byte : offset
+  %ours = buffer.view %own[%at] : buffer -> view<1xi64>
+  %theirs = buffer.view %peer[%at] : buffer -> view<1xi64>
+  %mine = view.load %ours[0] : view<1xi64> -> i64
+  %peered = view.load<volatile> %theirs[0] {cache_scope = system, cache_temporal = bypass} : view<1xi64> -> i64
+  %combined = scalar.maxui %mine, %peered : i64
+  %value = scf.select %faulted, %mine, %combined : i64
+  %n = index.mul %rows, %blocks : index
+  %keys = buffer.view %scratch[%origin] : buffer -> view<[%n]xi64>
+  %slot_value = index.mul %row, %blocks : index
+  %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+  view.store %value, %keys[%slot] : i64, view<[%n]xi64>
+  kernel.return
+}
+
+// One head exchange: publish, the same mode 4 gate the layer reduce uses, then
+// the combine. %scratch is the sampler's partials, %rows the sampled rows the
+// head projected.
+//
+// Launched unconditionally at more than one shard, never under the sampler's
+// %fast test: the gate pairs this card's Nth rendezvous with the peer's Nth by
+// counter, so two cards that launched a different number of gates in a step
+// mispair every counter after it (peer_sync.loom:417-421).
+command.def public target(@inkling_execution) @inkling_peer_key(%rows: index) launch(%scratch: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
+  %publish_exchange = index.constant 4 : index
+  %packet = config.get @inkling.packet_capacity : index
+  %lane_bytes = index.constant 9216 : offset
+  %half_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
+  %halves = index.constant 2 : index
+  %base = index.scale %halves, %half_bytes : index, offset -> offset
+  kernel.launch @inkling_peer_key_publish[%rows](%scratch, %peer_out, %base) : [index](buffer, buffer, offset)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  kernel.launch @inkling_peer_key_combine[%rows](%scratch, %peer_in, %peer_out, %flags, %base) : [index](buffer, buffer, buffer, buffer, offset)
+  command.return
+}

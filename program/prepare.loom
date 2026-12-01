@@ -594,8 +594,26 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   %lane_bytes = scalar.constant 9216 : i64
   %one_region = scalar.muli %packet_capacity, %lane_bytes : i64
   %region_halves = scalar.constant 2 : i64
-  %full_region = scalar.muli %one_region, %region_halves : i64
+  %hidden_region = scalar.muli %one_region, %region_halves : i64
+  // The output head's key lane, past both hidden-state halves: eight bytes a
+  // packet row for the order key the cards combine at the head. A third region
+  // rather than room inside either half, because a card may be one reduce
+  // ahead of a peer and the two halves are what keeps it from overwriting a
+  // partial that peer is still reading.
+  %key_lane = scalar.constant 8 : i64
+  %key_region = scalar.muli %packet_capacity, %key_lane : i64
+  %full_region = scalar.addi %hidden_region, %key_region : i64
   %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
+  // THE DETECTOR for that lane. The head exchanges one key a SAMPLED row, and
+  // the sampled rows of a step are bounded by its token capacity, so the
+  // largest stage must fit the packet rows the lane was sized for. Checked
+  // here for the same reason as %vocab_fits above: a stage shape that outgrew
+  // the packet would write a key past the region and nothing downstream could
+  // see it.
+  %key_rows_fit = scalar.cmpi ule, %maximum, %packet_capacity : i64
+  %key_rows32 = scalar.extui %key_rows_fit : i1 to i32
+  %key_rows_error = buffer.constant utf8("a stage declares more tokens than the packet capacity the head's key lane is sized for, so a sampled row would publish its order key past the end of the exchange region") : buffer
+  func.call @require(%key_rows32, %key_rows_error) : (i32, buffer)
   %region_alignment = scalar.constant 256 : i64
   %flag_page = scalar.constant 4096 : i64
   %full_flags = scalar.muli %shards, %flag_page : i64
