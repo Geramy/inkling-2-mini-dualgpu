@@ -4,27 +4,31 @@
 # output the way every earlier aggregate did. Decode rate by A/B subtraction so
 # load and prefill cancel.
 SHARDS=${SHARDS:-2}; ROWS=${ROWS:-8}; PORT=${PORT:-9591}; LABEL=${1:-PERF}
-BIN=/root/src/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve
-cd /root/tp
-exec > >(tee /root/tp/out_$LABEL.txt) 2>&1
-python3 -I - "$SHARDS" "$ROWS" <<'PY'
+# DECOMP=0 keeps the output head whole at two cards, for an A/B of the split.
+DECOMP=${DECOMP:-1}
+BIN=/home/nexus/tp/loom-serve
+cd /home/nexus/tp
+exec > >(tee /home/nexus/tp/out_$LABEL.txt) 2>&1
+python3 -I - "$SHARDS" "$ROWS" "$DECOMP" <<'PY'
 import json,sys
-shards,rows=int(sys.argv[1]),int(sys.argv[2])
+shards,rows,decomp=int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3])
 dev={"devices":{"gpu0":{"uri":"amdgpu://0"},"gpu1":{"uri":"amdgpu://1"}},"pools":{}}
 for i in range(shards):
     dev["pools"]["store.%d"%i]={"devices":["gpu%d"%i],"placement":{"device":"gpu%d"%i},"memory_bytes":"29gib"}
     if shards>1:
         dev["pools"]["ring.%d"%i]={"devices":["gpu0","gpu1"],"placement":{"device":"gpu%d"%i},"memory_bytes":"128mib"}
-json.dump(dev,open("/root/tp/devices-perf.json","w"),indent=1)
+json.dump(dev,open("/home/nexus/tp/devices-perf.json","w"),indent=1)
 for i in range(shards):
     d={"name":"tp%d"%i,"device":"gpu%d"%i,"pool":"store.%d"%i,
-       "model":{"path":"/root/tp/pkg-tp/model.json","preset":"chat-r9700"},
+       "model":{"path":"/home/nexus/tp/pkg-tp/model.json","preset":"chat-r9700"},
        "definition":{"kind":"text","context_capacity":262144,"rows":rows}}
-    if shards>1: d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i
-    json.dump(d,open("/root/tp/deploy-perf-s%d.json"%i,"w"),indent=1)
-print("shards=%d rows=%d"%(shards,rows))
+    if shards>1:
+        d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i
+        if decomp: d["sampling_decomposable"]=1
+    json.dump(d,open("/home/nexus/tp/deploy-perf-s%d.json"%i,"w"),indent=1)
+print("shards=%d rows=%d decomposable=%d"%(shards,rows,decomp))
 PY
-setsid nohup $BIN --devices=/root/tp/devices-perf.json --workers=8 --listen=127.0.0.1:$PORT > /root/tp/t_$LABEL.log 2>&1 &
+setsid nohup $BIN --devices=/home/nexus/tp/devices-perf.json --workers=8 --listen=127.0.0.1:$PORT > /home/nexus/tp/t_$LABEL.log 2>&1 &
 SPID=$!
 for i in $(seq 1 40); do sleep 2; timeout 5 curl -s --max-time 4 http://127.0.0.1:$PORT/readyz >/dev/null 2>&1 && break; done
 for i in $(seq 0 $((SHARDS-1))); do
@@ -108,6 +112,6 @@ else:
 
         print("  8 concurrent         : NOT REPORTED, %d/8 correct" % c8_ok)
 PY
-for c in card0 card2; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[resident]"
+for c in card1 card3; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[resident]"
 kill -9 $SPID 2>/dev/null; sleep 8
-for c in card0 card2; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[cleaned]"
+for c in card1 card3; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[cleaned]"

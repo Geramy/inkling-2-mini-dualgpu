@@ -3,9 +3,9 @@
 # answer. Identical prompts cannot detect cross-row contamination; these can.
 SHARDS=${SHARDS:-2}; ROWS=${ROWS:-4}; NREQ=${NREQ:-4}; MAXTOK=${MAXTOK:-200}
 PORT=${PORT:-9961}; LABEL=${1:-DIST}
-BIN=/root/src/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve
-cd /root/tp
-exec > >(tee /root/tp/out_$LABEL.txt) 2>&1
+BIN=/home/nexus/tp/loom-serve
+cd /home/nexus/tp
+exec > >(tee /home/nexus/tp/out_$LABEL.txt) 2>&1
 python3 -I - "$SHARDS" "$ROWS" <<'PY'
 import json,sys
 shards,rows=int(sys.argv[1]),int(sys.argv[2])
@@ -14,13 +14,13 @@ for i in range(shards):
     dev["pools"]["store.%d"%i]={"devices":["gpu%d"%i],"placement":{"device":"gpu%d"%i},"memory_bytes":"29gib"}
     if shards>1:
         dev["pools"]["ring.%d"%i]={"devices":["gpu0","gpu1"],"placement":{"device":"gpu%d"%i},"memory_bytes":"128mib"}
-json.dump(dev,open("/root/tp/devices-dist.json","w"),indent=1)
+json.dump(dev,open("/home/nexus/tp/devices-dist.json","w"),indent=1)
 for i in range(shards):
     d={"name":"tp%d"%i,"device":"gpu%d"%i,"pool":"store.%d"%i,
-       "model":{"path":"/root/tp/pkg-tp/model.json","preset":"chat-r9700"},
+       "model":{"path":"/home/nexus/tp/pkg-tp/model.json","preset":"chat-r9700"},
        "definition":{"kind":"text","context_capacity":262144,"rows":rows}}
-    if shards>1: d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i
-    json.dump(d,open("/root/tp/deploy-dist-s%d.json"%i,"w"),indent=1)
+    if shards>1: d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i; d["sampling_decomposable"]=1
+    json.dump(d,open("/home/nexus/tp/deploy-dist-s%d.json"%i,"w"),indent=1)
 print("descriptors written shards=%d rows=%d"%(shards,rows))
 PY
 MODELS=""; for i in $(seq 0 $((SHARDS-1))); do MODELS="$MODELS tp$i"; done
@@ -33,7 +33,7 @@ P5="What is the largest ocean on Earth? Reply with only the ocean name."
 P6="How many days are in a leap year? Reply with only the number."
 P7="What is 81 divided by 9? Reply with only the number."
 E0=391; E1=Paris; E2=yellow; E3=25; E4=144; E5=Pacific; E6=366; E7=9
-setsid nohup $BIN --devices=/root/tp/devices-dist.json --workers=8 --listen=127.0.0.1:$PORT > /root/tp/t_$LABEL.log 2>&1 &
+setsid nohup $BIN --devices=/home/nexus/tp/devices-dist.json --workers=8 --listen=127.0.0.1:$PORT > /home/nexus/tp/t_$LABEL.log 2>&1 &
 SPID=$!
 for i in $(seq 1 40); do sleep 2; timeout 5 curl -s --max-time 4 http://127.0.0.1:$PORT/readyz >/dev/null 2>&1 && break; done
 echo "[$LABEL] shards=$SHARDS readyz after ${i}x2s"
@@ -80,7 +80,7 @@ except Exception: pass' /tmp/dp_${LABEL}_r${r}_$m
   done
 done
 echo "[$LABEL] CORRECT $OK/$TOT   new page faults: $(dmesg 2>/dev/null | tail -n +$((D+1)) | grep -c 'page fault')"
-curl -s --max-time 5 http://127.0.0.1:$PORT/logz > /root/tp/logz_$LABEL.json 2>/dev/null
-echo "[$LABEL] logz bytes: $(wc -c < /root/tp/logz_$LABEL.json 2>/dev/null)"
+curl -s --max-time 5 http://127.0.0.1:$PORT/logz > /home/nexus/tp/logz_$LABEL.json 2>/dev/null
+echo "[$LABEL] logz bytes: $(wc -c < /home/nexus/tp/logz_$LABEL.json 2>/dev/null)"
 kill -9 $SPID 2>/dev/null; sleep 8
-for c in card0 card2; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[cleaned]"
+for c in card1 card3; do echo -n "$c=$(( $(cat /sys/class/drm/$c/device/mem_info_vram_used)/1048576 ))MiB "; done; echo "[cleaned]"

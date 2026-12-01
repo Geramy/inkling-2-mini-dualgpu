@@ -12,16 +12,16 @@
 # this work - a residency slice that took effect shows up there before it shows
 # up in ms/token, and one that silently did nothing leaves it unchanged.
 TARGET=${TARGET:-1.85}
-cd /root/tp || exit 1
+cd /home/nexus/tp || exit 1
 pgrep -x loom-serve >/dev/null && { echo "GATE ABORT: a server is already running"; exit 1; }
-W=/root/tp/gate_work; rm -rf $W; mkdir -p $W
+W=/home/nexus/tp/gate_work; rm -rf $W; mkdir -p $W
 
 echo "### shard agreement at full row occupancy ###"
 # Every row occupied is the only shape that exposes a shard disagreement: at
 # ROWS=8 with four requests both cards agree by coincidence and pass.
 SHARDS=2 ROWS=4 NREQ=4 PORT=9609 bash distinct_probe.sh GATE_SAT > $W/sat.txt 2>&1
-SATOK=$(grep -c "=OK" /root/tp/out_GATE_SAT.txt 2>/dev/null)
-SATBAD=$(grep -cE "=WRONG|=BROKEN|=FAIL" /root/tp/out_GATE_SAT.txt 2>/dev/null)
+SATOK=$(grep -c "=OK" /home/nexus/tp/out_GATE_SAT.txt 2>/dev/null)
+SATBAD=$(grep -cE "=WRONG|=BROKEN|=FAIL" /home/nexus/tp/out_GATE_SAT.txt 2>/dev/null)
 echo "  rows=4 nreq=4: OK=$SATOK BAD=$SATBAD"
 if [ "${SATBAD:-1}" != "0" ] || [ "${SATOK:-0}" = "0" ]; then
   echo "GATE ABORT: the shards disagree at full row occupancy; timing from this build would be meaningless"

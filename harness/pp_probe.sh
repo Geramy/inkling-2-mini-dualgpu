@@ -2,9 +2,9 @@
 # Prefill rate by subtracting two prompt lengths at max_tokens=1, so decode,
 # load and request overhead all cancel and what remains is prefill.
 SHARDS=${SHARDS:-2}; PORT=${PORT:-9561}; LABEL=${1:-PP}
-BIN=/root/src/hrx-system/bazel-bin/loom/src/loom/tools/loom-serve/loom-serve
-cd /root/tp
-exec > >(tee /root/tp/out_$LABEL.txt) 2>&1
+BIN=/home/nexus/tp/loom-serve
+cd /home/nexus/tp
+exec > >(tee /home/nexus/tp/out_$LABEL.txt) 2>&1
 python3 -I - "$SHARDS" <<'PY'
 import json,sys
 shards=int(sys.argv[1])
@@ -13,16 +13,16 @@ for i in range(shards):
     dev["pools"]["store.%d"%i]={"devices":["gpu%d"%i],"placement":{"device":"gpu%d"%i},"memory_bytes":"29gib"}
     if shards>1:
         dev["pools"]["ring.%d"%i]={"devices":["gpu0","gpu1"],"placement":{"device":"gpu%d"%i},"memory_bytes":"128mib"}
-json.dump(dev,open("/root/tp/devices-pp.json","w"),indent=1)
+json.dump(dev,open("/home/nexus/tp/devices-pp.json","w"),indent=1)
 for i in range(shards):
     d={"name":"tp%d"%i,"device":"gpu%d"%i,"pool":"store.%d"%i,
-       "model":{"path":"/root/tp/pkg-tp/model.json","preset":"chat-r9700"},
+       "model":{"path":"/home/nexus/tp/pkg-tp/model.json","preset":"chat-r9700"},
        "definition":{"kind":"text","context_capacity":262144,"rows":4}}
-    if shards>1: d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i
-    json.dump(d,open("/root/tp/deploy-pp-s%d.json"%i,"w"),indent=1)
+    if shards>1: d["ring_pool"]="ring.%d"%i; d["shards"]=shards; d["shard"]=i; d["sampling_decomposable"]=1
+    json.dump(d,open("/home/nexus/tp/deploy-pp-s%d.json"%i,"w"),indent=1)
 print("shards=%d"%shards)
 PY
-setsid nohup $BIN --devices=/root/tp/devices-pp.json --workers=8 --listen=127.0.0.1:$PORT > /root/tp/t_$LABEL.log 2>&1 &
+setsid nohup $BIN --devices=/home/nexus/tp/devices-pp.json --workers=8 --listen=127.0.0.1:$PORT > /home/nexus/tp/t_$LABEL.log 2>&1 &
 SPID=$!
 for i in $(seq 1 40); do sleep 2; timeout 5 curl -s --max-time 4 http://127.0.0.1:$PORT/readyz >/dev/null 2>&1 && break; done
 for i in $(seq 0 $((SHARDS-1))); do
