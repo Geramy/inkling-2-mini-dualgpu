@@ -12,7 +12,7 @@ dev={"devices":{"gpu0":{"uri":"amdgpu://0"},"gpu1":{"uri":"amdgpu://1"}},"pools"
 for i in range(shards):
     dev["pools"]["store.%d"%i]={"devices":["gpu%d"%i],"placement":{"device":"gpu%d"%i},"memory_bytes":"29gib"}
     if shards>1:
-        dev["pools"]["ring.%d"%i]={"devices":["gpu0","gpu1"],"placement":{"device":"gpu%d"%i},"memory_bytes":"64mib"}
+        dev["pools"]["ring.%d"%i]={"devices":["gpu0","gpu1"],"placement":{"device":"gpu%d"%i},"memory_bytes":"128mib"}
 json.dump(dev,open("/root/tp/devices-pp.json","w"),indent=1)
 for i in range(shards):
     d={"name":"tp%d"%i,"device":"gpu%d"%i,"pool":"store.%d"%i,
