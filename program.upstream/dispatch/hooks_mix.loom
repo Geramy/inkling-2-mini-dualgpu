@@ -1,0 +1,423 @@
+target.decl @inkling_execution
+
+kernel.decl @inkling_conv_commit(%span_cap: index) launch(%span_cap_in: index, %site_in: index, %visit_in: index, %spans: buffer, %state: buffer, %a: buffer)
+
+kernel.decl @inkling_conv_res(%cap: index) launch(%cap_in: index, %site_in: index, %visit_in: index, %push_in: index, %push_block_in: index, %block_stride_in: index, %bank_on_in: index, %bank_origin_in: index, %spans: buffer, %state: buffer, %a: buffer, %conv_w: buffer, %cur: buffer, %blocks: buffer, %bank: buffer)
+
+kernel.decl @inkling_ctrl_apply(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %spans: buffer, %x: buffer, %m: buffer, %forget0: buffer, %forget1: buffer, %forget2: buffer, %gain0: buffer, %gain1: buffer, %gain2: buffer, %z: buffer, %out: buffer)
+
+kernel.decl @inkling_ctrl_apply_z(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %spans: buffer, %x: buffer, %m: buffer, %forget0: buffer, %forget1: buffer, %forget2: buffer, %gain0: buffer, %gain1: buffer, %gain2: buffer, %rinv_x: buffer, %rinv_m: buffer, %part: buffer, %out: buffer)
+
+kernel.decl @inkling_ctrl_down(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %spans: buffer, %x: buffer, %m: buffer, %down0: buffer, %down1: buffer, %down2: buffer, %part: buffer)
+
+kernel.decl @inkling_ctrl_down_msg(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %blocks_off: index, %cur_off: index, %spans: buffer, %x: buffer, %bank: buffer, %query: buffer, %down0: buffer, %down1: buffer, %down2: buffer, %msg: buffer, %rinv_m: buffer, %part: buffer)
+
+kernel.decl @inkling_ctrl_z(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %spans: buffer, %rinv_x: buffer, %rinv_m: buffer, %part: buffer, %z: buffer)
+
+kernel.decl @inkling_mix_states(%cap: index, %ncommit: index, %nq: index) launch(%cap_in: index, %ncommit_in: index, %nq: index, %nb_in: index, %block_stride_in: index, %col_stride_in: index, %mode_in: index, %w_stride_in: index, %sel_on_in: index, %blocks_off: index, %cur_off: index, %out_off: index, %commit_site_in: index, %commit_visit_in: index, %spans: buffer, %sel: buffer, %blocks: buffer, %cur: buffer, %query: buffer, %norm_w: buffer, %out: buffer, %rinv_out: buffer, %commit_state: buffer, %commit_a: buffer)
+
+config.decl @inkling.dense_type : %value: index where [range(%value, 0, 1)]
+
+config.decl @inkling.mix.ctrl_chunk : %value: index where [range(%value, 64, 512), multiple_of(%value, 64)]
+
+config.decl @inkling.spans : %value: index where [range(%value, 1, 2147483647)]
+
+config.decl @inkling.tokens : %value: index where [range(%value, 1, 2147483647)]
+
+func.decl pure @inkling_layer_in_loop(%layer: index) -> (i1)
+
+func.decl pure @inkling_layer_is_global(%layer: index) -> (i1)
+
+func.decl pure @inkling_visit_index(%layer: index, %pass: index) -> (index)
+
+// Mix area hooks: attention and FFN residual mixes and the post convolutions. The loop message mix runs inside the controller hooks (mix_msg is a no-op).
+
+command.def public target(@inkling_execution) @inkling_hook_mix_attn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %g = func.call pure @inkling_layer_is_global(%layer) : (index) -> (i1)
+  %i3 = index.constant 3 : index
+  %i1 = index.constant 1 : index
+  %nq = scf.select %g, %i3, %i1 : index
+  %i5 = index.constant 5 : index
+  %l5 = index.add %layer, %i5 : index
+  %i6 = index.constant 6 : index
+  %nb = index.div %l5, %i6 : index
+  %i0 = index.constant 0 : index
+  %is0 = index.cmp eq, %layer, %i0 : index
+  %in_loop = func.call pure @inkling_layer_in_loop(%layer) : (index) -> (i1)
+  %later = index.cmp ugt, %pass, %i0 : index
+  %controlled = scalar.andi %in_loop, %later : i1
+  %is6 = index.cmp eq, %layer, %i6 : index
+  %restore = scalar.andi %controlled, %is6 : i1
+  %i17 = index.constant 17 : index
+  %wrap6 = scalar.andi %is6, %later : i1
+  %i18 = index.constant 18 : index
+  %is18 = index.cmp eq, %layer, %i18 : index
+  %wrap = scalar.ori %wrap6, %is18 : i1
+  %layer_pos = scf.select %is0, %i1, %layer : index
+  %lm1 = index.sub %layer_pos, %i1 : index
+  %pl = scf.select %wrap, %i17, %lm1 : index
+  %pass_pos = scf.select %later, %pass, %i1 : index
+  %pm1 = index.sub %pass_pos, %i1 : index
+  %pp0 = scf.select %wrap6, %pm1, %pass : index
+  %i2 = index.constant 2 : index
+  %pp = scf.select %is18, %i2, %pp0 : index
+  %pv = func.call pure @inkling_visit_index(%pl, %pp) : (index, index) -> (index)
+  %i79872 = index.constant 79872 : index
+  %pconv0 = index.mul %pv, %i79872 : index
+  %i167772160 = index.constant 167772160 : index
+  %pconv = index.add %pconv0, %i167772160 : index
+  %pass0 = index.cmp eq, %pass, %i0 : index
+  %skip = scalar.andi %is6, %pass0 : i1
+  %span_cap = config.get @inkling.spans : index
+  %nc = scf.select %skip, %i0, %span_cap : index
+  %nc_main = scf.select %restore, %i0, %nc : index
+  %i7 = index.constant 7 : index
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %slot7 = index.mul %i7, %cE : index
+  %i4352 = index.constant 4352 : index
+  scf.if %is0 {
+  } else {
+  scf.if %restore {
+  kernel.launch @inkling_mix_states[%cap, %span_cap, %i1](%cap, %span_cap, %i1, %i0, %cE, %cE, %i0, %i0, %i0, %i0, %slot7, %i0, %i4352, %pconv, %span_table, %xn, %blocks, %blocks, %xn, %xn, %cur, %small, %arena, %y) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  %pick1 = scf.if %g -> (buffer) {
+  %w2 = command.parameter %parameters, "blk.{}.attn_res_query.weight"[%layer] : view<6912xf32>
+  %wb3 = command.parameter.base %w2 : view<6912xf32> -> buffer
+    scf.yield %wb3 : buffer
+  } else {
+  %w4 = command.parameter %parameters, "blk.{}.attn_res_query.weight"[%layer] : view<2304xf32>
+  %wb5 = command.parameter.base %w4 : view<2304xf32> -> buffer
+    scf.yield %wb5 : buffer
+  }
+  scf.if %controlled {
+  kernel.launch @inkling_mix_states[%cap, %nc_main, %nq](%cap, %nc_main, %nq, %nb, %cE, %cE, %i0, %i0, %i0, %i0, %i0, %i0, %i4352, %pconv, %span_table, %xn, %blocks, %cur, %pick1, %xn, %xn, %small, %arena, %y) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  scf.if %g {
+  kernel.launch @inkling_mix_states[%cap, %nc_main, %i3](%cap, %nc_main, %i3, %nb, %cE, %cE, %i0, %i0, %i0, %i0, %i0, %i0, %i4352, %pconv, %span_table, %xn, %blocks, %cur, %pick1, %xn, %x, %small, %arena, %y) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  %w6 = command.parameter %parameters, "blk.{}.attn_res_query.weight"[%layer] : view<2304xf32>
+  %wb7 = command.parameter.base %w6 : view<2304xf32> -> buffer
+  %w8 = command.parameter %parameters, "blk.{}.attn_norm.weight"[%layer] : view<2304xf32>
+  %wb9 = command.parameter.base %w8 : view<2304xf32> -> buffer
+  kernel.launch @inkling_mix_states[%cap, %nc_main, %i1](%cap, %nc_main, %i1, %nb, %cE, %cE, %i1, %i0, %i0, %i0, %i0, %i0, %i4352, %pconv, %span_table, %xn, %blocks, %cur, %wb7, %wb9, %xn, %small, %arena, %y) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  }
+  }
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_hook_post_attn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %i6 = index.constant 6 : index
+  %phase = index.rem %layer, %i6 : index
+  %i0 = index.constant 0 : index
+  %is_push = index.cmp eq, %phase, %i0 : index
+  %i1 = index.constant 1 : index
+  %push = scf.select %is_push, %i1, %i0 : index
+  %push_block = index.div %layer, %i6 : index
+  %i12 = index.constant 12 : index
+  %is12 = index.cmp eq, %layer, %i12 : index
+  %i2 = index.constant 2 : index
+  %first2 = index.cmp ult, %pass, %i2 : index
+  %bank_and = scalar.andi %is12, %first2 : i1
+  %bank_on = scf.select %bank_and, %i1, %i0 : index
+  %pass2 = index.mul %pass, %i2 : index
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %bank_origin = index.mul %pass2, %cE : index
+  %i79872 = index.constant 79872 : index
+  %convv0 = index.mul %visit, %i79872 : index
+  %i167772160 = index.constant 167772160 : index
+  %convv = index.add %convv0, %i167772160 : index
+  %i2048 = index.constant 2048 : index
+  %w1 = command.parameter %parameters, "blk.{}.attn_post_conv.weight"[%layer] : view<9216xf32>
+  %wb2 = command.parameter.base %w1 : view<9216xf32> -> buffer
+  kernel.launch @inkling_conv_res[%cap](%cap, %i2048, %convv, %push, %push_block, %cE, %bank_on, %bank_origin, %span_table, %arena, %ob, %wb2, %cur, %blocks, %bank) : [index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_hook_mix_ffn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %i6 = index.constant 6 : index
+  %l6 = index.div %layer, %i6 : index
+  %i1 = index.constant 1 : index
+  %nbf = index.add %l6, %i1 : index
+  %span_cap = config.get @inkling.spans : index
+  %i2048 = index.constant 2048 : index
+  %i79872 = index.constant 79872 : index
+  %convv0 = index.mul %visit, %i79872 : index
+  %i167772160 = index.constant 167772160 : index
+  %convv = index.add %convv0, %i167772160 : index
+  %in_loop = func.call pure @inkling_layer_in_loop(%layer) : (index) -> (i1)
+  %i0 = index.constant 0 : index
+  %later = index.cmp ugt, %pass, %i0 : index
+  %controlled = scalar.andi %in_loop, %later : i1
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %w1 = command.parameter %parameters, "blk.{}.ffn_res_query.weight"[%layer] : view<2304xf32>
+  %wb2 = command.parameter.base %w1 : view<2304xf32> -> buffer
+  scf.if %controlled {
+  kernel.launch @inkling_mix_states[%cap, %span_cap, %i1](%cap, %span_cap, %i1, %nbf, %cE, %cE, %i0, %i0, %i0, %i0, %i0, %i0, %i2048, %convv, %span_table, %xn, %blocks, %cur, %wb2, %xn, %xn, %small, %arena, %ob) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  %w3 = command.parameter %parameters, "blk.{}.ffn_norm.weight"[%layer] : view<2304xf32>
+  %wb4 = command.parameter.base %w3 : view<2304xf32> -> buffer
+  kernel.launch @inkling_mix_states[%cap, %span_cap, %i1](%cap, %span_cap, %i1, %nbf, %cE, %cE, %i1, %i0, %i0, %i0, %i0, %i0, %i2048, %convv, %span_table, %xn, %blocks, %cur, %wb2, %wb4, %xn, %small, %arena, %ob) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_hook_post_ffn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %i17 = index.constant 17 : index
+  %is17 = index.cmp eq, %layer, %i17 : index
+  %i2 = index.constant 2 : index
+  %first2 = index.cmp ult, %pass, %i2 : index
+  %bank_and = scalar.andi %is17, %first2 : i1
+  %pass2 = index.mul %pass, %i2 : index
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %set_base = index.mul %pass2, %cE : index
+  %i1 = index.constant 1 : index
+  %i0 = index.constant 0 : index
+  %bank_on = scf.select %bank_and, %i1, %i0 : index
+  %bank_origin = index.add %set_base, %cE : index
+  %multi_rows = index.cmp ugt, %cap, %i1 : index
+  %i79872 = index.constant 79872 : index
+  %convv0 = index.mul %visit, %i79872 : index
+  %i167772160 = index.constant 167772160 : index
+  %convv = index.add %convv0, %i167772160 : index
+  %i4352 = index.constant 4352 : index
+  %i5 = index.constant 5 : index
+  %is5 = index.cmp eq, %layer, %i5 : index
+  %i7 = index.constant 7 : index
+  %slot7 = index.mul %i7, %cE : index
+  %span_cap = config.get @inkling.spans : index
+  %i23 = index.constant 23 : index
+  %is23 = index.cmp eq, %layer, %i23 : index
+  scf.if %multi_rows {
+  %w1 = command.parameter %parameters, "blk.{}.ffn_post_conv.weight"[%layer] : view<9216xf32>
+  %wb2 = command.parameter.base %w1 : view<9216xf32> -> buffer
+  kernel.launch @inkling_conv_res[%cap](%cap, %i4352, %convv, %i0, %i0, %cE, %bank_on, %bank_origin, %span_table, %arena, %y, %wb2, %cur, %blocks, %bank) : [index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  scf.if %is5 {
+  kernel.launch @inkling_mix_states[%cap, %span_cap, %i1](%cap, %span_cap, %i1, %i0, %cE, %cE, %i0, %i0, %i0, %i0, %i0, %slot7, %i4352, %convv, %span_table, %xn, %blocks, %cur, %xn, %xn, %blocks, %small, %arena, %y) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  scf.if %is23 {
+  kernel.launch @inkling_conv_commit[%span_cap](%span_cap, %i4352, %convv, %span_table, %arena, %y) : [index](index, index, index, buffer, buffer, buffer)
+  }
+  }
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_hook_ctrl_qkv(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %g = func.call pure @inkling_layer_is_global(%layer) : (index) -> (i1)
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %chunk = config.get @inkling.mix.ctrl_chunk : index
+  %o36864 = index.constant 36864 : offset
+  %msg_bytes = index.scale %cap, %o36864 : index, offset -> offset
+  %o16 = index.constant 16 : offset
+  %rinv_bytes = index.scale %cap, %o16 : index, offset -> offset
+  %i3 = index.constant 3 : index
+  %capnc = index.mul %cap, %i3 : index
+  %i4608 = index.constant 4608 : index
+  %nchunk = index.div %i4608, %chunk : index
+  %parts = index.mul %capnc, %nchunk : index
+  %o256 = index.constant 256 : offset
+  %part_bytes = index.scale %parts, %o256 : index, offset -> offset
+  %capnc2 = index.mul %cap, %i3 : index
+  %z_bytes = index.scale %capnc2, %o256 : index, offset -> offset
+  %i1 = index.constant 1 : index
+  %prev_pass = index.sub %pass, %i1 : index
+  %i2 = index.constant 2 : index
+  %bank_set0 = index.mul %prev_pass, %i2 : index
+  %bank_set = index.mul %bank_set0, %cE : index
+  %bank_cur = index.add %bank_set, %cE : index
+  %dense = config.get @inkling.dense_type : index
+  %i0 = index.constant 0 : index
+  %ctrl_f32 = index.cmp eq, %dense, %i0 : index
+  %xstep = scf.select %g, %i1, %i0 : index
+  %i8 = index.constant 8 : index
+  %decode_rows = index.cmp ule, %cap, %i8 : index
+  %i4 = index.constant 4 : index
+  %msg = buffer.alloca<global> align(256) %msg_bytes : buffer
+  %rinv_m = buffer.alloca<global> align(256) %rinv_bytes : buffer
+  %part = buffer.alloca<global> align(256) %part_bytes : buffer
+  %z = buffer.alloca<global> align(256) %z_bytes : buffer
+  %w1 = command.parameter %parameters, "blk.{}.loop_msg_query.weight"[%layer] : view<4x2304xf32>
+  %wb2 = command.parameter.base %w1 : view<4x2304xf32> -> buffer
+  %pick3 = scf.if %ctrl_f32 -> (buffer) {
+  %w4 = command.parameter %parameters, "blk.{}.loop_q_ctrl_down.weight"[%layer] : view<64x4608xf32>
+  %wb5 = command.parameter.base %w4 : view<64x4608xf32> -> buffer
+    scf.yield %wb5 : buffer
+  } else {
+  %w6 = command.parameter %parameters, "blk.{}.loop_q_ctrl_down.weight"[%layer] : view<64x4608xbf16>
+  %wb7 = command.parameter.base %w6 : view<64x4608xbf16> -> buffer
+    scf.yield %wb7 : buffer
+  }
+  %pick8 = scf.if %ctrl_f32 -> (buffer) {
+  %w9 = command.parameter %parameters, "blk.{}.loop_q_ctrl_forget.weight"[%layer] : view<2304x64xf32>
+  %wb10 = command.parameter.base %w9 : view<2304x64xf32> -> buffer
+    scf.yield %wb10 : buffer
+  } else {
+  %w11 = command.parameter %parameters, "blk.{}.loop_q_ctrl_forget.weight"[%layer] : view<2304x64xbf16>
+  %wb12 = command.parameter.base %w11 : view<2304x64xbf16> -> buffer
+    scf.yield %wb12 : buffer
+  }
+  %pick13 = scf.if %ctrl_f32 -> (buffer) {
+  %w14 = command.parameter %parameters, "blk.{}.loop_q_ctrl_gain.weight"[%layer] : view<2304x64xf32>
+  %wb15 = command.parameter.base %w14 : view<2304x64xf32> -> buffer
+    scf.yield %wb15 : buffer
+  } else {
+  %w16 = command.parameter %parameters, "blk.{}.loop_q_ctrl_gain.weight"[%layer] : view<2304x64xbf16>
+  %wb17 = command.parameter.base %w16 : view<2304x64xbf16> -> buffer
+    scf.yield %wb17 : buffer
+  }
+  %pick18 = scf.if %ctrl_f32 -> (buffer) {
+  %w19 = command.parameter %parameters, "blk.{}.loop_k_ctrl_down.weight"[%layer] : view<64x4608xf32>
+  %wb20 = command.parameter.base %w19 : view<64x4608xf32> -> buffer
+    scf.yield %wb20 : buffer
+  } else {
+  %w21 = command.parameter %parameters, "blk.{}.loop_k_ctrl_down.weight"[%layer] : view<64x4608xbf16>
+  %wb22 = command.parameter.base %w21 : view<64x4608xbf16> -> buffer
+    scf.yield %wb22 : buffer
+  }
+  %pick23 = scf.if %ctrl_f32 -> (buffer) {
+  %w24 = command.parameter %parameters, "blk.{}.loop_k_ctrl_forget.weight"[%layer] : view<2304x64xf32>
+  %wb25 = command.parameter.base %w24 : view<2304x64xf32> -> buffer
+    scf.yield %wb25 : buffer
+  } else {
+  %w26 = command.parameter %parameters, "blk.{}.loop_k_ctrl_forget.weight"[%layer] : view<2304x64xbf16>
+  %wb27 = command.parameter.base %w26 : view<2304x64xbf16> -> buffer
+    scf.yield %wb27 : buffer
+  }
+  %pick28 = scf.if %ctrl_f32 -> (buffer) {
+  %w29 = command.parameter %parameters, "blk.{}.loop_k_ctrl_gain.weight"[%layer] : view<2304x64xf32>
+  %wb30 = command.parameter.base %w29 : view<2304x64xf32> -> buffer
+    scf.yield %wb30 : buffer
+  } else {
+  %w31 = command.parameter %parameters, "blk.{}.loop_k_ctrl_gain.weight"[%layer] : view<2304x64xbf16>
+  %wb32 = command.parameter.base %w31 : view<2304x64xbf16> -> buffer
+    scf.yield %wb32 : buffer
+  }
+  %pick33 = scf.if %ctrl_f32 -> (buffer) {
+  %w34 = command.parameter %parameters, "blk.{}.loop_v_ctrl_down.weight"[%layer] : view<64x4608xf32>
+  %wb35 = command.parameter.base %w34 : view<64x4608xf32> -> buffer
+    scf.yield %wb35 : buffer
+  } else {
+  %w36 = command.parameter %parameters, "blk.{}.loop_v_ctrl_down.weight"[%layer] : view<64x4608xbf16>
+  %wb37 = command.parameter.base %w36 : view<64x4608xbf16> -> buffer
+    scf.yield %wb37 : buffer
+  }
+  %pick38 = scf.if %ctrl_f32 -> (buffer) {
+  %w39 = command.parameter %parameters, "blk.{}.loop_v_ctrl_forget.weight"[%layer] : view<2304x64xf32>
+  %wb40 = command.parameter.base %w39 : view<2304x64xf32> -> buffer
+    scf.yield %wb40 : buffer
+  } else {
+  %w41 = command.parameter %parameters, "blk.{}.loop_v_ctrl_forget.weight"[%layer] : view<2304x64xbf16>
+  %wb42 = command.parameter.base %w41 : view<2304x64xbf16> -> buffer
+    scf.yield %wb42 : buffer
+  }
+  %pick43 = scf.if %ctrl_f32 -> (buffer) {
+  %w44 = command.parameter %parameters, "blk.{}.loop_v_ctrl_gain.weight"[%layer] : view<2304x64xf32>
+  %wb45 = command.parameter.base %w44 : view<2304x64xf32> -> buffer
+    scf.yield %wb45 : buffer
+  } else {
+  %w46 = command.parameter %parameters, "blk.{}.loop_v_ctrl_gain.weight"[%layer] : view<2304x64xbf16>
+  %wb47 = command.parameter.base %w46 : view<2304x64xbf16> -> buffer
+    scf.yield %wb47 : buffer
+  }
+  scf.if %decode_rows {
+  kernel.launch @inkling_ctrl_down_msg[%cap, %i3](%cap, %i3, %i0, %xstep, %i0, %cE, %bank_set, %bank_cur, %span_table, %xn, %bank, %wb2, %pick3, %pick18, %pick33, %msg, %rinv_m, %part) : [index, index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_apply_z[%cap, %i3](%cap, %i3, %i0, %xstep, %i0, %cE, %span_table, %xn, %msg, %pick8, %pick23, %pick38, %pick13, %pick28, %pick43, %small, %rinv_m, %part, %x) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  kernel.launch @inkling_mix_states[%cap, %i0, %i4](%cap, %i0, %i4, %i1, %cE, %cE, %i0, %i0, %i0, %bank_set, %bank_cur, %i0, %i0, %i0, %span_table, %xn, %bank, %bank, %wb2, %xn, %msg, %rinv_m, %arena, %ob) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_down[%cap, %i3](%cap, %i3, %i0, %xstep, %i0, %cE, %span_table, %xn, %msg, %pick3, %pick18, %pick33, %part) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_z[%cap, %i3](%cap, %i3, %i0, %xstep, %i0, %span_table, %small, %rinv_m, %part, %z) : [index, index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_apply[%cap, %i3](%cap, %i3, %i0, %xstep, %i0, %cE, %span_table, %xn, %msg, %pick8, %pick23, %pick38, %pick13, %pick28, %pick43, %z, %x) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_hook_ctrl_ffn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  %cap = config.get @inkling.tokens : index
+  %i2304 = index.constant 2304 : index
+  %cE = index.mul %cap, %i2304 : index
+  %chunk = config.get @inkling.mix.ctrl_chunk : index
+  %o36864 = index.constant 36864 : offset
+  %msg_bytes = index.scale %cap, %o36864 : index, offset -> offset
+  %o16 = index.constant 16 : offset
+  %rinv_bytes = index.scale %cap, %o16 : index, offset -> offset
+  %i1 = index.constant 1 : index
+  %capnc = index.mul %cap, %i1 : index
+  %i4608 = index.constant 4608 : index
+  %nchunk = index.div %i4608, %chunk : index
+  %parts = index.mul %capnc, %nchunk : index
+  %o256 = index.constant 256 : offset
+  %part_bytes = index.scale %parts, %o256 : index, offset -> offset
+  %capnc2 = index.mul %cap, %i1 : index
+  %z_bytes = index.scale %capnc2, %o256 : index, offset -> offset
+  %prev_pass = index.sub %pass, %i1 : index
+  %i2 = index.constant 2 : index
+  %bank_set0 = index.mul %prev_pass, %i2 : index
+  %bank_set = index.mul %bank_set0, %cE : index
+  %bank_cur = index.add %bank_set, %cE : index
+  %dense = config.get @inkling.dense_type : index
+  %i0 = index.constant 0 : index
+  %ctrl_f32 = index.cmp eq, %dense, %i0 : index
+  %i3 = index.constant 3 : index
+  %i8 = index.constant 8 : index
+  %decode_rows = index.cmp ule, %cap, %i8 : index
+  %i4 = index.constant 4 : index
+  %msg = buffer.alloca<global> align(256) %msg_bytes : buffer
+  %rinv_m = buffer.alloca<global> align(256) %rinv_bytes : buffer
+  %part = buffer.alloca<global> align(256) %part_bytes : buffer
+  %z = buffer.alloca<global> align(256) %z_bytes : buffer
+  %w1 = command.parameter %parameters, "blk.{}.loop_msg_query.weight"[%layer] : view<4x2304xf32>
+  %wb2 = command.parameter.base %w1 : view<4x2304xf32> -> buffer
+  %pick3 = scf.if %ctrl_f32 -> (buffer) {
+  %w4 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_down.weight"[%layer] : view<64x4608xf32>
+  %wb5 = command.parameter.base %w4 : view<64x4608xf32> -> buffer
+    scf.yield %wb5 : buffer
+  } else {
+  %w6 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_down.weight"[%layer] : view<64x4608xbf16>
+  %wb7 = command.parameter.base %w6 : view<64x4608xbf16> -> buffer
+    scf.yield %wb7 : buffer
+  }
+  %pick8 = scf.if %ctrl_f32 -> (buffer) {
+  %w9 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_forget.weight"[%layer] : view<2304x64xf32>
+  %wb10 = command.parameter.base %w9 : view<2304x64xf32> -> buffer
+    scf.yield %wb10 : buffer
+  } else {
+  %w11 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_forget.weight"[%layer] : view<2304x64xbf16>
+  %wb12 = command.parameter.base %w11 : view<2304x64xbf16> -> buffer
+    scf.yield %wb12 : buffer
+  }
+  %pick13 = scf.if %ctrl_f32 -> (buffer) {
+  %w14 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_gain.weight"[%layer] : view<2304x64xf32>
+  %wb15 = command.parameter.base %w14 : view<2304x64xf32> -> buffer
+    scf.yield %wb15 : buffer
+  } else {
+  %w16 = command.parameter %parameters, "blk.{}.loop_ffn_ctrl_gain.weight"[%layer] : view<2304x64xbf16>
+  %wb17 = command.parameter.base %w16 : view<2304x64xbf16> -> buffer
+    scf.yield %wb17 : buffer
+  }
+  scf.if %decode_rows {
+  kernel.launch @inkling_ctrl_down_msg[%cap, %i1](%cap, %i1, %i0, %i0, %i3, %cE, %bank_set, %bank_cur, %span_table, %xn, %bank, %wb2, %pick3, %pick3, %pick3, %msg, %rinv_m, %part) : [index, index](index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_apply_z[%cap, %i1](%cap, %i1, %i0, %i0, %i3, %cE, %span_table, %xn, %msg, %pick8, %pick8, %pick8, %pick13, %pick13, %pick13, %small, %rinv_m, %part, %x) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
+  kernel.launch @inkling_mix_states[%cap, %i0, %i4](%cap, %i0, %i4, %i1, %cE, %cE, %i0, %i0, %i0, %bank_set, %bank_cur, %i0, %i0, %i0, %span_table, %xn, %bank, %bank, %wb2, %xn, %msg, %rinv_m, %arena, %ob) : [index, index, index](index, index, index, index, index, index, index, index, index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_down[%cap, %i1](%cap, %i1, %i0, %i0, %i3, %cE, %span_table, %xn, %msg, %pick3, %pick3, %pick3, %part) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_z[%cap, %i1](%cap, %i1, %i0, %i0, %i3, %span_table, %small, %rinv_m, %part, %z) : [index, index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_ctrl_apply[%cap, %i1](%cap, %i1, %i0, %i0, %i3, %cE, %span_table, %xn, %msg, %pick8, %pick8, %pick8, %pick13, %pick13, %pick13, %z, %x) : [index, index](index, index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+command.def public @inkling_hook_mix_msg(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+  command.return
+}
+

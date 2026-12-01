@@ -1,0 +1,631 @@
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+func.decl import("prepare") @storage(%bytes: i64, %alignment: i64) -> (i32)
+
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+
+func.decl import("prepare") @source(%directory: buffer, %path: buffer) -> (i32)
+
+func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
+
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.decl @inkling.packet_capacity(%shapes: buffer, %shape_count: i64, %prefill: i64) -> (i64)
+
+func.decl @inkling.control_create(%packet_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %packed: i1, %enabled: i1, %dflash: i1, %shards: i64) -> (buffer)
+
+func.decl @inkling.control_resize(%state: buffer, %rows: i64) -> (buffer, i64, i64, i64, i64, i1, i1, i1, i64)
+
+config.decl @inkling.probes : %value: index where [range(%value, 0, 1)]
+config.decl @inkling.dense_type : %value: index where [range(%value, 0, 1)]
+
+func.decl @inkling.storage(%packet_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %shards: i64) -> (buffer, buffer, buffer, buffer, buffer)
+
+func.def public @text_resize_state_v1(%state: buffer, %rows: i64) -> (buffer, buffer, buffer, buffer, buffer, buffer) {
+  // The shard count travels in the control state's recipe, which is the only
+  // channel into this entry point: its signature is the service's and carries
+  // no shard information.
+  %grown, %packet_capacity, %context, %pool, %pins, %packed, %enabled, %dflash, %resize_shards = func.call @inkling.control_resize(%state, %rows) : (buffer, i64) -> (buffer, i64, i64, i64, i64, i1, i1, i1, i64)
+  %allocations, %views, %origins, %draft, %geometry = func.call @inkling.storage(%packet_capacity, %context, %pool, %rows, %pins, %resize_shards) : (i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  func.return %grown, %allocations, %views, %origins, %draft, %geometry : buffer, buffer, buffer, buffer, buffer, buffer
+}
+
+// One JSON member key compared with a literal option name. The offset and
+// length come from a json.members record and index the options buffer itself.
+func.def @option_key_equal(%options: buffer, %offset: offset, %length: offset, %name: buffer) -> (i1) {
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %length, %name_length : offset
+  %equal = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %options[%offset], %name[%origin], %length
+    %c0 = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}
+
+// Shard identity of this card, named by the hosting service in the request
+// options as two integer members. Empty options describe the ordinary
+// single-card deployment, so one shard at index zero. Every other member, a
+// non-integer value and a repeated member are reported rather than ignored.
+func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -> (i64, i64, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %empty = scalar.cmpi eq, %field_count, %c0_i64 : i64
+  %shards, %shard, %decomposable = scf.if %empty -> (i64, i64, i64) {
+    scf.yield %c1_i64, %c0_i64, %c0_i64 : i64, i64, i64
+  } else {
+    %origin = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %false = scalar.constant false : i1
+    %number = scalar.constant 1 : i64
+    %shards_name = buffer.constant utf8("inkling.shards") : buffer
+    %shard_name = buffer.constant utf8("inkling.shard") : buffer
+    %decomposable_name = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+    %member_error = buffer.constant utf8("inkling options accept only the integer members inkling.shards and inkling.shard, each at most once") : buffer
+    %bounded_count = scalar.assume %field_count [range(%field_count, 1, 2147483647)] : i64
+    %count = index.cast %bounded_count : i64 to index
+    %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
+    %read_shards, %read_shard, %read_decomposable, %seen_shards, %seen_shard = scf.for %i = [%c0 to %count step %c1](%shards = %c1_i64 : i64, %shard = %c0_i64 : i64, %decomposable = %c0_i64 : i64, %seen_shards = %false : i1, %seen_shard = %false : i1) -> (i64, i64, i64, i1, i1) {
+      %key_offset_w = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+      %key_length_w = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+      %value_offset = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+      %type = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+      %key_offset_b = scalar.assume %key_offset_w [range(%key_offset_w, 0, 9223372036854775807)] : i64
+      %key_length_b = scalar.assume %key_length_w [range(%key_length_w, 0, 9223372036854775807)] : i64
+      %key_offset = index.cast %key_offset_b : i64 to offset
+      %key_length = index.cast %key_length_b : i64 to offset
+      %is_shards = func.call @option_key_equal(%options, %key_offset, %key_length, %shards_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_shard = func.call @option_key_equal(%options, %key_offset, %key_length, %shard_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_decomposable = func.call @option_key_equal(%options, %key_offset, %key_length, %decomposable_name) : (buffer, offset, offset, buffer) -> (i1)
+      %identity_member = scalar.ori %is_shards, %is_shard : i1
+      %known = scalar.ori %identity_member, %is_decomposable : i1
+      %is_number = scalar.cmpi eq, %type, %number : i64
+      %repeat_shards = scalar.andi %is_shards, %seen_shards : i1
+      %repeat_shard = scalar.andi %is_shard, %seen_shard : i1
+      %repeated = scalar.ori %repeat_shards, %repeat_shard : i1
+      %unique = scalar.cmpi eq, %repeated, %false : i1
+      %typed = scalar.andi %known, %is_number : i1
+      %valid = scalar.andi %typed, %unique : i1
+      %valid32 = scalar.extui %valid : i1 to i32
+      func.call @require(%valid32, %member_error) : (i32, buffer)
+      %value = func.call @parse_i64(%options, %value_offset, %value_length) : (buffer, i64, i64) -> (i64)
+      %next_shards = scf.select %is_shards, %value, %shards : i64
+      %next_shard = scf.select %is_shard, %value, %shard : i64
+      %next_decomposable = scf.select %is_decomposable, %value, %decomposable : i64
+      %next_seen_shards = scalar.ori %seen_shards, %is_shards : i1
+      %next_seen_shard = scalar.ori %seen_shard, %is_shard : i1
+      scf.yield %next_shards, %next_shard, %next_decomposable, %next_seen_shards, %next_seen_shard : i64, i64, i64, i1, i1
+    }
+    %both = scalar.andi %seen_shards, %seen_shard : i1
+    %both32 = scalar.extui %both : i1 to i32
+    %pair_error = buffer.constant utf8("inkling sharded options require both inkling.shards and inkling.shard") : buffer
+    func.call @require(%both32, %pair_error) : (i32, buffer)
+    %flag_low = scalar.cmpi uge, %read_decomposable, %c0_i64 : i64
+    %flag_high = scalar.cmpi ule, %read_decomposable, %c1_i64 : i64
+    %flag_ok = scalar.andi %flag_low, %flag_high : i1
+    %flag32 = scalar.extui %flag_ok : i1 to i32
+    %flag_error = buffer.constant utf8("inkling.sampling_decomposable must be 0 or 1") : buffer
+    func.call @require(%flag32, %flag_error) : (i32, buffer)
+    scf.yield %read_shards, %read_shard, %read_decomposable : i64, i64, i64
+  }
+  // An expert column slice is a whole NVFP4 block of 64 of the 1152 expert
+  // channels, so the 18 blocks bound the shard count. Blocks are spread as
+  // 18 / shards with the first 18 % shards shards taking one more, which keeps
+  // every shard a multiple of 64 channels at any count in range: 9/9 at two
+  // shards and 5/5/4/4 at four.
+  // Three independent constraints bound the shard count, and their intersection
+  // is {1, 2, 4}. Each is checked separately so the diagnostic names the one
+  // that rejected the count: a host with different head counts will meet a
+  // different binding constraint and the message should say which.
+  //
+  //   experts   the 1152 expert channels are 18 NVFP4 blocks of 64, so a card
+  //             owns whole blocks and the count cannot exceed 18.
+  //   attention there are 8 KV heads against 24 query heads, and a card must
+  //             own whole heads of both, so the count must divide 8. That also
+  //             keeps the grouped-query ratio at exactly 3 on every card.
+  //   oproj     the attention output projection contracts 3072 columns, and
+  //             kernel/dense/gemv.loom asserts multiple_of(k_size, 256) with
+  //             the weight row geometry derived from it, so each card's share
+  //             of those columns must be a whole multiple of 256.
+  %c18 = scalar.constant 18 : i64
+  %positive = scalar.cmpi uge, %shards, %c1_i64 : i64
+  %positive32 = scalar.extui %positive : i1 to i32
+  %positive_error = buffer.constant utf8("inkling.shards must be at least 1") : buffer
+  func.call @require(%positive32, %positive_error) : (i32, buffer)
+  %blocks_ok = scalar.cmpi ule, %shards, %c18 : i64
+  %blocks32 = scalar.extui %blocks_ok : i1 to i32
+  %blocks_error = buffer.constant utf8("inkling.shards exceeds the 18 NVFP4 blocks of the 1152 expert channels") : buffer
+  func.call @require(%blocks32, %blocks_error) : (i32, buffer)
+  %kv_total = scalar.constant 8 : i64
+  %kv_rem = scalar.remui %kv_total, %shards : i64
+  %kv_whole = scalar.cmpi eq, %kv_rem, %c0_i64 : i64
+  %kv32 = scalar.extui %kv_whole : i1 to i32
+  %kv_error = buffer.constant utf8("inkling.shards must divide the 8 attention KV heads so every card owns whole heads") : buffer
+  func.call @require(%kv32, %kv_error) : (i32, buffer)
+  %oproj_cols = scalar.constant 3072 : i64
+  %oproj_share = scalar.divui %oproj_cols, %shards : i64
+  %c256_i64 = scalar.constant 256 : i64
+  %oproj_rem = scalar.remui %oproj_share, %c256_i64 : i64
+  %oproj_ok = scalar.cmpi eq, %oproj_rem, %c0_i64 : i64
+  %oproj32 = scalar.extui %oproj_ok : i1 to i32
+  %oproj_error = buffer.constant utf8("inkling.shards must leave each card a multiple of 256 of the 3072 attention output projection columns") : buffer
+  func.call @require(%oproj32, %oproj_error) : (i32, buffer)
+  %index_ok = scalar.cmpi ult, %shard, %shards : i64
+  %index32 = scalar.extui %index_ok : i1 to i32
+  %index_error = buffer.constant utf8("inkling.shard must be below inkling.shards") : buffer
+  func.call @require(%index32, %index_error) : (i32, buffer)
+  func.return %shards, %shard, %decomposable : i64, i64, i64
+}
+
+func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %packet_capacity: i64, %source: i32, %shards: i64, %shard: i64, %decomposable: i64) -> (i32) {
+  %root = buffer.constant utf8("inkling_model") : buffer
+  %stage = func.call @stage(%root, %tokens) : (buffer, i64) -> (i32)
+  %tokens_key = buffer.constant utf8("inkling.tokens") : buffer
+  func.call @config_i64(%stage, %tokens_key, %tokens) : (i32, buffer, i64)
+  %spans_key = buffer.constant utf8("inkling.spans") : buffer
+  %span_limit = scalar.constant 256 : i64
+  %spans_bounded = scalar.minui %spans, %span_limit : i64
+  func.call @config_i64(%stage, %spans_key, %spans_bounded) : (i32, buffer, i64)
+  %context_key = buffer.constant utf8("inkling.context") : buffer
+  func.call @config_i64(%stage, %context_key, %context) : (i32, buffer, i64)
+  %pool_key = buffer.constant utf8("inkling.pool") : buffer
+  func.call @config_i64(%stage, %pool_key, %pool) : (i32, buffer, i64)
+  %packet_key = buffer.constant utf8("inkling.packet_capacity") : buffer
+  func.call @config_i64(%stage, %packet_key, %packet_capacity) : (i32, buffer, i64)
+  %shards_key = buffer.constant utf8("inkling.shards") : buffer
+  func.call @config_i64(%stage, %shards_key, %shards) : (i32, buffer, i64)
+  %shard_key = buffer.constant utf8("inkling.shard") : buffer
+  func.call @config_i64(%stage, %shard_key, %shard) : (i32, buffer, i64)
+  // The expert channel blocks this card owns. The 1152 expert channels are 18
+  // NVFP4 blocks of 64, spread as 18 / shards blocks a card with the first
+  // 18 % shards cards taking one more, so every card owns a whole number of
+  // blocks and two cards' counts differ by at most one. The kernels take the
+  // range rather than the identity so the division is stated in one place.
+  %blocks_total = scalar.constant 18 : i64
+  %even_blocks = scalar.divui %blocks_total, %shards : i64
+  %spare_blocks = scalar.remui %blocks_total, %shards : i64
+  %takes_spare = scalar.cmpi ult, %shard, %spare_blocks : i64
+  %one_block = scalar.constant 1 : i64
+  %no_block = scalar.constant 0 : i64
+  %spare_here = scf.select %takes_spare, %one_block, %no_block : i64
+  %block_count = scalar.addi %even_blocks, %spare_here : i64
+  %whole_before = scalar.muli %shard, %even_blocks : i64
+  %spare_before = scalar.minui %shard, %spare_blocks : i64
+  %block_first = scalar.addi %whole_before, %spare_before : i64
+  // This card's gate_up geometry. A tensor row is one of 2304 per expert:
+  // 1152 gate channels then 1152 up channels. A card owning expert_block_count
+  // blocks of 64 holds that many of each, so its resident tensor has
+  // 2 * block_count * 64 rows an expert, and its own first channel sits at
+  // block_first * 64 in the SOURCE but at zero in what it holds.
+  //
+  // Unsharded is pinned to the literals: 2304 rows and channel origin zero, so
+  // both gate_up kernels compute exactly what they did before.
+  %gu_rows_whole = scalar.constant 2304 : i64
+  %gu_block_bytes = scalar.constant 64 : i64
+  %gu_two = scalar.constant 2 : i64
+  %gu_card_chan = scalar.muli %block_count, %gu_block_bytes : i64
+  %gu_rows_split = scalar.muli %gu_card_chan, %gu_two : i64
+  %gu_src_first = scalar.muli %block_first, %gu_block_bytes : i64
+  // Derived locally rather than reusing prepare.loom's %sharded, which is
+  // defined further down the function than this point. %shards and %one_block
+  // are both already in scope here.
+  %gu_sharded = scalar.cmpi ugt, %shards, %one_block : i64
+  %gu_expert_rows = scf.select %gu_sharded, %gu_rows_split, %gu_rows_whole : i64
+  %gu_channel_first = scf.select %gu_sharded, %gu_src_first, %no_block : i64
+  %gu_rows_key = buffer.constant utf8("inkling.gu_expert_rows") : buffer
+  func.call @config_i64(%stage, %gu_rows_key, %gu_expert_rows) : (i32, buffer, i64)
+  %gu_chan_key = buffer.constant utf8("inkling.gu_channel_first") : buffer
+  func.call @config_i64(%stage, %gu_chan_key, %gu_channel_first) : (i32, buffer, i64)
+  // THE DETECTOR, covering BOTH gate_up kernels because both read these two
+  // values. The channels this card addresses must lie inside the channels it
+  // holds. A residency change landing without its matching origin change
+  // violates this; the N=1 digest gate cannot, because at one shard the origin
+  // is zero and the rows are whole, so correct and broken agree exactly.
+  %gu_local_first = scalar.subi %gu_src_first, %gu_channel_first : i64
+  %gu_reach = scalar.addi %gu_local_first, %gu_card_chan : i64
+  %gu_resident_chan = scalar.divui %gu_expert_rows, %gu_two : i64
+  %gu_fits = scalar.cmpi ule, %gu_reach, %gu_resident_chan : i64
+  %gu_fits32 = scalar.extui %gu_fits : i1 to i32
+  %gu_error = buffer.constant utf8("a gate_up kernel would address expert channels past those resident on this card, so the gate_up weight slice and its channel origin disagree") : buffer
+  func.call @require(%gu_fits32, %gu_error) : (i32, buffer)
+  // This card's ffn_down_exps geometry. A down row contracts 1152 expert
+  // channels as 72 units of 16; a 64-channel block is 4 units. A card owning
+  // block_count blocks holds 4 * block_count units of every row, and its own
+  // first unit sits at block_first * 4 in the SOURCE but at zero in what it
+  // holds.
+  //
+  // Unsharded is pinned to the literal 72 units and origin zero. At one shard
+  // the products would agree anyway - 18 blocks are 72 units - but the select
+  // is what guarantees the three declared extents and both kernels are
+  // unchanged, rather than an arithmetic coincidence a later edit could break.
+  %dn_units_whole = scalar.constant 72 : i64
+  %dn_units_per_block = scalar.constant 4 : i64
+  %dn_units_split = scalar.muli %block_count, %dn_units_per_block : i64
+  %dn_src_first = scalar.muli %block_first, %dn_units_per_block : i64
+  // Derived locally: prepare.loom's %sharded is defined further down this
+  // function, and %shards and %one_block are both already in scope here. The
+  // gate_up block above does the same for the same reason.
+  %dn_sharded = scalar.cmpi ugt, %shards, %one_block : i64
+  %dn_row_units = scf.select %dn_sharded, %dn_units_split, %dn_units_whole : i64
+  %dn_unit_first = scf.select %dn_sharded, %dn_src_first, %no_block : i64
+  %dn_units_key = buffer.constant utf8("inkling.dn_row_units") : buffer
+  func.call @config_i64(%stage, %dn_units_key, %dn_row_units) : (i32, buffer, i64)
+  %dn_first_key = buffer.constant utf8("inkling.dn_unit_first") : buffer
+  func.call @config_i64(%stage, %dn_first_key, %dn_unit_first) : (i32, buffer, i64)
+  // THE DETECTOR, covering both down kernels because both read these two
+  // values. The units this card addresses in a down row must lie inside the
+  // units that row holds on this card. A residency change landing without its
+  // matching origin change violates this; no digest gate can see it, because at
+  // one shard the origin is zero and the row is whole, so the correct and the
+  // broken forms produce identical bytes.
+  %dn_local_first = scalar.subi %dn_src_first, %dn_unit_first : i64
+  %dn_reach = scalar.addi %dn_local_first, %dn_units_split : i64
+  %dn_fits = scalar.cmpi ule, %dn_reach, %dn_row_units : i64
+  %dn_fits32 = scalar.extui %dn_fits : i1 to i32
+  %dn_error = buffer.constant utf8("a down projection kernel would address expert channels past those resident on this card, so the ffn_down_exps weight slice and its channel origin disagree") : buffer
+  func.call @require(%dn_fits32, %dn_error) : (i32, buffer)
+  // The sub-block scale selector is `unit % 4` for NVFP4 and `unit % 2` for
+  // Q8_0, so the shift between the global and the local unit index must be a
+  // multiple of 4 or a sliced card decodes the wrong scale. It is, by
+  // construction - block_first * 4 - and this says so loudly rather than
+  // leaving a structural fact to be rediscovered.
+  %dn_align = scalar.remui %dn_unit_first, %dn_units_per_block : i64
+  %dn_aligned = scalar.cmpi eq, %dn_align, %no_block : i64
+  %dn_aligned32 = scalar.extui %dn_aligned : i1 to i32
+  %dn_align_error = buffer.constant utf8("this card's first resident down unit is not a multiple of four, so a card-local unit index would select a different NVFP4 sub-block scale than the global one") : buffer
+  func.call @require(%dn_aligned32, %dn_align_error) : (i32, buffer)
+  %first_key = buffer.constant utf8("inkling.expert_block_first") : buffer
+  func.call @config_i64(%stage, %first_key, %block_first) : (i32, buffer, i64)
+  %count_key = buffer.constant utf8("inkling.expert_block_count") : buffer
+  func.call @config_i64(%stage, %count_key, %block_count) : (i32, buffer, i64)
+  // This card's slice of the vocabulary, for the head projection.
+  //
+  // The slice is gated, and the gate is off unless the deployment positively
+  // asserts it, because splitting the vocabulary changes what sampling can
+  // still compute. program/control/chat_sampler.loom lines 2 to 5 describe the
+  // fast paths as per-block maxima, an exponential race per block, and a
+  // combine, where the draw depends only on the request seed, the absolute
+  // position and the token ID. That race is associative, so an argmax over the
+  // whole vocabulary equals the maximum of the per-shard argmaxes. Greedy,
+  // top_k == 1 and plain rows (top_k 0, top_p 1) are therefore decomposable
+  // across a vocabulary split, needing only an eight byte combine of a race
+  // value and a token ID a row. Rows with top_p < 1 or top_k > 1 are not: they
+  // run @sampling.categorical_excluding_f32 over the global distribution, and
+  // a per-shard slice cannot reproduce it. @text_request_defaults_v1 defaults
+  // to temperature 1, top_p 1 and top_k 0, which is the plain decomposable
+  // path, so the gate is worth having rather than theoretical.
+  //
+  // A deployment that says nothing gets a whole vocabulary and correct top_p,
+  // never a fast wrong one. Two ways to have both are deliberately left for
+  // later. One: keep the split and let every card additionally compute the
+  // rows it does not own for non-decomposable requests, which costs nothing in
+  // weights because every card already holds the whole matrix, and loses the
+  // speedup only on those requests. Two: distributed selection, which keeps
+  // the speedup for every mode and stays inside the existing exchange extent
+  // rather than gathering whole logit rows. For top_k each shard sends its own
+  // local top-k, so only shards times k candidates cross. For top_p the
+  // denominator is one scalar reduction of each shard's sum of exponentials,
+  // and the nucleus boundary follows from a few rounds of binary search on the
+  // threshold, each round another scalar reduction. Gathering a whole
+  // 200064-lane logit row is not the price of correctness.
+  %decomposable_key = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+  func.call @config_i64(%stage, %decomposable_key, %decomposable) : (i32, buffer, i64)
+  %split_head = scalar.cmpi ne, %decomposable, %no_block : i64
+  %head_shards = scf.select %split_head, %shards, %one_block : i64
+  %head_shard = scf.select %split_head, %shard, %no_block : i64
+  %vocab_total = scalar.constant 200058 : i64
+  %even_vocab = scalar.divui %vocab_total, %head_shards : i64
+  %spare_vocab = scalar.remui %vocab_total, %head_shards : i64
+  %takes_vocab = scalar.cmpi ult, %head_shard, %spare_vocab : i64
+  %vocab_spare_here = scf.select %takes_vocab, %one_block, %no_block : i64
+  %vocab_count = scalar.addi %even_vocab, %vocab_spare_here : i64
+  %vocab_whole_before = scalar.muli %head_shard, %even_vocab : i64
+  %vocab_spare_before = scalar.minui %head_shard, %spare_vocab : i64
+  %vocab_first = scalar.addi %vocab_whole_before, %vocab_spare_before : i64
+  %vocab_first_key = buffer.constant utf8("inkling.vocab_first") : buffer
+  func.call @config_i64(%stage, %vocab_first_key, %vocab_first) : (i32, buffer, i64)
+  %vocab_count_key = buffer.constant utf8("inkling.vocab_count") : buffer
+  func.call @config_i64(%stage, %vocab_count_key, %vocab_count) : (i32, buffer, i64)
+  // How many rows of output.weight this card actually holds, and where its own
+  // first row sits inside what it holds. A card whose head is split holds only
+  // its slice, so its rows begin at zero; a card holding the whole matrix
+  // indexes its slice by offset exactly as before.
+  //
+  // The unsharded case is pinned to the literal 201024 rather than reached
+  // through vocab_count, which is 200058 even at one shard. Deriving it would
+  // shrink the single-card declaration and change N=1 residency, which must
+  // stay untouched.
+  %vocab_rows_whole = scalar.constant 201024 : i64
+  %vocab_rows_resident = scf.select %split_head, %vocab_count, %vocab_rows_whole : i64
+  %vocab_weight_first = scf.select %split_head, %no_block, %vocab_first : i64
+  %vocab_rows_key = buffer.constant utf8("inkling.vocab_rows_resident") : buffer
+  func.call @config_i64(%stage, %vocab_rows_key, %vocab_rows_resident) : (i32, buffer, i64)
+  %vocab_worg_key = buffer.constant utf8("inkling.vocab_weight_first") : buffer
+  func.call @config_i64(%stage, %vocab_worg_key, %vocab_weight_first) : (i32, buffer, i64)
+  // THE DETECTOR. The rows this card reads must lie inside the rows it holds.
+  // A residency change that lands without its matching origin change violates
+  // this, and the digest gate cannot: at one shard both forms agree. Checked
+  // here because this is where all three values exist, and a startup failure is
+  // the safe shape for a fault whose alternative is plausible output.
+  %vocab_reach = scalar.addi %vocab_weight_first, %vocab_count : i64
+  %vocab_fits = scalar.cmpi ule, %vocab_reach, %vocab_rows_resident : i64
+  %vocab_fits32 = scalar.extui %vocab_fits : i1 to i32
+  %vocab_error = buffer.constant utf8("the output head would read past the rows of output.weight resident on this card, so its weight slice and its row origin disagree") : buffer
+  func.call @require(%vocab_fits32, %vocab_error) : (i32, buffer)
+  // This card's attention heads. The shard count divides both head counts
+  // exactly, so the ranges are whole heads and the grouped-query ratio stays
+  // 24/8 = 3 on every card: at two shards 12 query heads over 4 KV heads, at
+  // four shards 6 over 2. Unlike the expert blocks there is no remainder to
+  // spread, because a count that did not divide the KV heads was rejected.
+  %query_total = scalar.constant 24 : i64
+  %query_count = scalar.divui %query_total, %shards : i64
+  %query_first = scalar.muli %shard, %query_count : i64
+  %query_first_key = buffer.constant utf8("inkling.heads_first") : buffer
+  func.call @config_i64(%stage, %query_first_key, %query_first) : (i32, buffer, i64)
+  %query_count_key = buffer.constant utf8("inkling.heads_count") : buffer
+  func.call @config_i64(%stage, %query_count_key, %query_count) : (i32, buffer, i64)
+  %kv_heads_total = scalar.constant 8 : i64
+  %kv_count = scalar.divui %kv_heads_total, %shards : i64
+  %kv_first = scalar.muli %shard, %kv_count : i64
+  // The KV head range must lie inside the eight heads the model has. A card
+  // that believed it owned heads past the eighth would write outside its own
+  // cache plane, which took a card down once already. No single-shard gate
+  // can see it: at one shard the first index is zero and every head is owned.
+  %kvh_total = scalar.constant 8 : i64
+  %kvh_end = scalar.addi %kv_first, %kv_count : i64
+  %kvh_fits = scalar.cmpi ule, %kvh_end, %kvh_total : i64
+  %kvh_fits32 = scalar.extui %kvh_fits : i1 to i32
+  %kvh_error = buffer.constant utf8("this card believes it owns attention KV heads past the eight the model has, so appending to the cache would write outside its own plane") : buffer
+  func.call @require(%kvh_fits32, %kvh_error) : (i32, buffer)
+  %kv_first_key = buffer.constant utf8("inkling.kv_heads_first") : buffer
+  func.call @config_i64(%stage, %kv_first_key, %kv_first) : (i32, buffer, i64)
+  %kv_count_key = buffer.constant utf8("inkling.kv_heads_count") : buffer
+  func.call @config_i64(%stage, %kv_count_key, %kv_count) : (i32, buffer, i64)
+  // Where this card's first attention weight ROW sits inside the rows it
+  // HOLDS, in heads.  Every card still holds the whole attn_q / attn_rel /
+  // attn_gate / attn_sink_proj / attn_k / attn_v / conv_proj matrices, so the
+  // weight origin IS the head origin; the two are published as separate keys
+  // because they stop being equal the moment residency is sliced
+  // (hrx-system-7z6), and the consumer must offset the weight by one and the
+  // shared activation lanes by the other.  Same shape as
+  // inkling.vocab_weight_first above.
+  %heads_worg_key = buffer.constant utf8("inkling.heads_weight_first") : buffer
+  func.call @config_i64(%stage, %heads_worg_key, %query_first) : (i32, buffer, i64)
+  %kv_worg_key = buffer.constant utf8("inkling.kv_heads_weight_first") : buffer
+  func.call @config_i64(%stage, %kv_worg_key, %kv_first) : (i32, buffer, i64)
+  func.call @config_kernels(%stage, %tokens) : (i32, i64)
+  %probes = config.get @inkling.probes : index
+  %c0 = index.constant 0 : index
+  %with_probes = index.cmp ne, %probes, %c0 : index
+  scf.if %with_probes {
+    func.call @config_pr1_probe(%stage) : (i32)
+  }
+  %zero32 = scalar.constant 0 : i32
+  %policy = buffer.constant utf8("weights.loom") : buffer
+  func.call @parameter(%stage, %zero32, %zero32, %source, %policy) : (i32, i32, i32, i32, buffer)
+  func.return %stage : i32
+}
+
+
+// Per-stage knobs of the kernel areas. Rows <= 8 use the decode shape of the GEMV and controller kernels.
+func.def @config_kernels(%stage: i32, %tokens: i64) {
+  %c8 = scalar.constant 8 : i64
+  %decode = scalar.cmpi ule, %tokens, %c8 : i64
+  %cols = scf.select %decode, %tokens, %c8 : i64
+  %cols_key = buffer.constant utf8("inkling.dense.gemv.cols") : buffer
+  func.call @config_i64(%stage, %cols_key, %cols) : (i32, buffer, i64)
+  %depth = scalar.constant 2 : i64
+  %depth_key = buffer.constant utf8("inkling.dense.gemv.xs_depth") : buffer
+  func.call @config_i64(%stage, %depth_key, %depth) : (i32, buffer, i64)
+  %waves = scalar.constant 4 : i64
+  %waves_key = buffer.constant utf8("inkling.dense.split.waves") : buffer
+  func.call @config_i64(%stage, %waves_key, %waves) : (i32, buffer, i64)
+  %f32_depth = scalar.constant 3 : i64
+  %f32_depth_key = buffer.constant utf8("inkling.dense.f32.depth") : buffer
+  func.call @config_i64(%stage, %f32_depth_key, %f32_depth) : (i32, buffer, i64)
+  %k_split = scalar.constant 8 : i64
+  %k_split_key = buffer.constant utf8("inkling.dense.f32.k_split") : buffer
+  func.call @config_i64(%stage, %k_split_key, %k_split) : (i32, buffer, i64)
+  %chunk_decode = scalar.constant 256 : i64
+  %chunk_prefill = scalar.constant 128 : i64
+  %chunk = scf.select %decode, %chunk_decode, %chunk_prefill : i64
+  %chunk_key = buffer.constant utf8("inkling.mix.ctrl_chunk") : buffer
+  func.call @config_i64(%stage, %chunk_key, %chunk) : (i32, buffer, i64)
+  %one = scalar.constant 1 : i64
+  %sixteen = scalar.constant 16 : i64
+  %ctrl_tokens = scf.select %decode, %one, %sixteen : i64
+  %ctrl_tokens_key = buffer.constant utf8("inkling.mix.ctrl_tokens") : buffer
+  func.call @config_i64(%stage, %ctrl_tokens_key, %ctrl_tokens) : (i32, buffer, i64)
+  %dense = config.get @inkling.dense_type : index
+  %dense_i64 = index.cast %dense : index to i64
+  %bf16_key = buffer.constant utf8("inkling.mix.ctrl_bf16") : buffer
+  func.call @config_i64(%stage, %bf16_key, %dense_i64) : (i32, buffer, i64)
+  func.return
+}
+
+// PR1 mul_mat configuration for the debug probe: Q8_0 weights, 8 input columns, one wave per weight row.
+func.def @config_pr1_probe(%stage: i32) {
+  %type_key = buffer.constant utf8("ggml.mul_mat.weight_type") : buffer
+  %type = scalar.constant 4 : i64
+  func.call @config_i64(%stage, %type_key, %type) : (i32, buffer, i64)
+  %cols_key = buffer.constant utf8("ggml.mul_mat.vec_cols") : buffer
+  %cols = scalar.constant 8 : i64
+  func.call @config_i64(%stage, %cols_key, %cols) : (i32, buffer, i64)
+  %rows_key = buffer.constant utf8("ggml.mul_mat.vec_rows") : buffer
+  %rows = scalar.constant 8 : i64
+  func.call @config_i64(%stage, %rows_key, %rows) : (i32, buffer, i64)
+  %ahead_key = buffer.constant utf8("ggml.mul_mat.vec_read_ahead_cols") : buffer
+  %ahead = scalar.constant 2 : i64
+  func.call @config_i64(%stage, %ahead_key, %ahead) : (i32, buffer, i64)
+  func.return
+}
+
+func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %c64 = scalar.constant 64 : i64
+  %pooled = scalar.cmpi ne, %pool, %c0_i64 : i64
+  %packed = scalar.cmpi ne, %shape_count, %c0_i64 : i64
+  %no_draft = scalar.cmpi eq, %draft_depth, %c0_i32 : i32
+  %context_tail = scalar.remui %context, %c64 : i64
+  %context_whole = scalar.cmpi eq, %context_tail, %c0_i64 : i64
+  %has_epochs = scalar.andi %pooled, %packed : i1
+  %supported_mode = scalar.andi %has_epochs, %no_draft : i1
+  %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %object_type = scalar.constant 2 : i32
+  %object = scalar.cmpi eq, %type, %object_type : i32
+  %valid_shape = scalar.andi %supported_mode, %context_whole : i1
+  %supported = scalar.andi %valid_shape, %object : i1
+  %supported32 = scalar.extui %supported : i1 to i32
+  %error = buffer.constant utf8("inkling requires pooled packed epochs without MTP, context divisible by 64 and a JSON object of options") : buffer
+  func.call @require(%supported32, %error) : (i32, buffer)
+  %shards, %shard, %decomposable = func.call @shard_identity(%options, %fields, %field_count) : (buffer, buffer, i64) -> (i64, i64, i64)
+  %packet_capacity = func.call @inkling.packet_capacity(%shapes, %shape_count, %prefill) : (buffer, i64, i64) -> (i64)
+  %weights_bytes = buffer.length %weights
+  %external = index.cmp ne, %weights_bytes, %origin : offset
+  %empty = buffer.constant utf8("") : buffer
+  %source = scf.if %external -> (i32) {
+    %file = func.call @source(%empty, %weights) : (buffer, buffer) -> (i32)
+    scf.yield %file : i32
+  } else {
+    %scope = buffer.constant utf8("model") : buffer
+    %named = func.call @source_scope(%scope) : (buffer) -> (i32)
+    scf.yield %named : i32
+  }
+  %bounded_count = scalar.assume %shape_count [range(%shape_count, 1, 2147483647)] : i64
+  %count = index.cast %bounded_count : i64 to index
+  %shape_view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
+  %maximum = scf.for %i = [%c0 to %count step %c1](%previous = %c0_i64 : i64) -> (i64) {
+    %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
+    %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
+    %stage = func.call @declare_stage(%tokens, %spans, %context, %pool, %packet_capacity, %source, %shards, %shard, %decomposable) : (i64, i64, i64, i64, i64, i32, i64, i64, i64) -> (i32)
+    %larger = scalar.maxui %tokens, %previous : i64
+    scf.yield %larger : i64
+  }
+  %smaller = scalar.cmpi ult, %maximum, %prefill : i64
+  %effective = scf.select %smaller, %maximum, %prefill : i64
+  // Peer exchange roots in declaration order: ordinal 0 is this card's own
+  // published expert partial and ordinal 1 is the region the hosting service
+  // adopts from its peer. One packet row of hidden state is 2304 F32 lanes, so
+  // a whole packet is 9216 bytes a row; the payload is full hidden width on
+  // every card, independent of how the expert channels divide. A single-card
+  // deployment declares neither root and keeps an empty storage table, so its
+  // preparation is exactly what it was before sharding existed.
+  // Ordinal 2 is the whole cross-card ordering reservation, one 4096 byte page
+  // a shard, adopted at offset 0, so slot i begins at i * 4096. One root rather
+  // than a pair keeps the declaration independent of the shard count and leaves
+  // the ring direction with this program, which derives both slot offsets from
+  // the identity it already receives. A card writes only its own slot and reads
+  // only the slots it needs; that is a convention of this program, not a
+  // restriction the binding enforces, since a page is wider than the word.
+  //
+  // The ordering word is a monotonic i32 counter, zero on every slot when the
+  // hosting service primes the reservation before admitting traffic. At each
+  // reduce a card publishes its partial, raises its own counter with a release
+  // store at system scope, then waits on the peer's counter with an acquire
+  // load until the peer has reached at least the same count, and only then
+  // reads the peer's partial. Both cards run the same reduce points in the same
+  // order, so matching counters mean both partials are published. The wait
+  // compares the signed difference rather than the values, so it stays correct
+  // across the counter's wrap. This program never primes the slots: a store of
+  // its own is ordered within a card but not against a peer that has not primed
+  // yet, so priming belongs to the service, once, on every card.
+  // All three are declared at EVERY shard count, with stub extents at one.
+  // That is forced rather than chosen. The control program reaches these roots
+  // through import("storage") @buffer, which resolves at LINK time, and
+  // serve/service/text/control.c:146 only constructs the storage module when
+  // declared_storage.count is non-zero - so with no declarations the import is
+  // unresolved at one shard and the program fails to link. Guarding the CALL
+  // behind a shard test cannot help, because an unresolved import fails whether
+  // or not it is reached, and runtime/program/preparation.c:766 rejects a
+  // zero-byte declaration, so a minimum extent is the only option left.
+  //
+  // At one shard nothing reads them: the reduce is guarded inside the dispatch
+  // on inkling.shards, so its launches are not in the instruction stream at all
+  // rather than merely operating on small buffers.
+  //
+  // All three are declared at EVERY shard count, with stub extents at one.
+  // Two separate reasons force that, and the second one is easy to miss:
+  //
+  // 1. import("storage") @buffer resolves at LINK time. The service now links
+  //    that capability unconditionally, so this reason alone no longer bites -
+  //    but it did, and it is why the capability must stay linked.
+  // 2. The CALL still fails. The control program fetches all three ordinals on
+  //    every step, before it knows or cares whether this card is sharded, and
+  //    @buffer(ordinal) rejects every ordinal against an empty root table with
+  //    "storage ordinal exceeds declared capacity". Linking the capability
+  //    makes the import valid; it does not make the call succeed.
+  //
+  // The fetch is unconditional because the control program has no way to learn
+  // the shard count: stage config belongs to the dispatch, and the ten-word
+  // control state is fully used by lib/vendor/epoch.loom. Deciding in the
+  // dispatch is right - that is where inkling.shards already is - but the
+  // FETCH has to happen before that decision, so the roots must exist.
+  //
+  // runtime/program/preparation.c:766 rejects a zero-byte declaration, so the
+  // minimum is a stub rather than nothing. At one shard nothing READS them: the
+  // reduce is guarded on inkling.shards inside the dispatch, so its launches
+  // are absent from the recorded command entirely.
+  //
+  // The ten-word control state is NOT the channel for any of this: all ten
+  // words are read by lib/vendor/epoch.loom, and words 3 through 9 are dead
+  // only because this model rejects drafting. "Currently unused" is not "free",
+  // so none was taken. The dispatch reads inkling.shards from stage config
+  // instead, which is where the information already is.
+  %sharded = scalar.cmpi ugt, %shards, %c1_i64 : i64
+  %stub_bytes = scalar.constant 256 : i64
+  %lane_bytes = scalar.constant 9216 : i64
+  %one_region = scalar.muli %packet_capacity, %lane_bytes : i64
+  %region_halves = scalar.constant 2 : i64
+  %full_region = scalar.muli %one_region, %region_halves : i64
+  %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
+  %region_alignment = scalar.constant 256 : i64
+  %flag_page = scalar.constant 4096 : i64
+  %full_flags = scalar.muli %shards, %flag_page : i64
+  %flag_bytes = scf.select %sharded, %full_flags, %stub_bytes : i64
+  %flag_alignment = scf.select %sharded, %flag_page, %region_alignment : i64
+  // THE DETECTOR for the reduce's own slot layout. A slot is one page and the
+  // reduce writes words 0, 1, 8..12 and now 16..22 of this card's own slot, so
+  // the highest word it writes has to lie inside a page. Checked here because
+  // this is where the page stride is chosen, and for the same reason as
+  // %gu_fits and %vocab_fits above: nothing downstream can see the fault. A
+  // narrower page would silently move this card's fingerprint into the next
+  // card's slot, and the first symptom would be a mismatch report naming a
+  // peer that never disagreed - a detector reporting itself.
+  %flag_last_word = scalar.constant 22 : i64
+  %flag_word_bytes = scalar.constant 4 : i64
+  %flag_word_reach = scalar.addi %flag_last_word, %c1_i64 : i64
+  %flag_word_bound = scalar.muli %flag_word_reach, %flag_word_bytes : i64
+  %flag_words_fit = scalar.cmpi ule, %flag_word_bound, %flag_page : i64
+  %flag_words32 = scalar.extui %flag_words_fit : i1 to i32
+  %flag_words_error = buffer.constant utf8("the peer reduce writes a slot word past the end of one flag page, so a card would publish its plan fingerprint into another card's slot") : buffer
+  func.call @require(%flag_words32, %flag_words_error) : (i32, buffer)
+  %published = func.call @storage(%region_bytes, %region_alignment) : (i64, i64) -> (i32)
+  %adopted = func.call @storage(%region_bytes, %region_alignment) : (i64, i64) -> (i32)
+  %flags = func.call @storage(%flag_bytes, %flag_alignment) : (i64, i64) -> (i32)
+  %enabled = scalar.constant false : i1
+  %state = func.call @inkling.control_create(%packet_capacity, %context, %pool, %rows, %pins, %packed, %enabled, %enabled, %shards) : (i64, i64, i64, i64, i64, i1, i1, i1, i64) -> (buffer)
+  %state_view = buffer.view %state[%origin] : buffer -> view<10xi32>
+  %shared = scalar.trunci %shape_count : i64 to i32
+  view.store %shared, %state_view[2] : i32, view<10xi32>
+  %terminal = buffer.constant utf8("<|content_model_end_sampling|>") : buffer
+  %allocations, %views, %origins, %draft, %geometry = func.call @inkling.storage(%packet_capacity, %context, %pool, %rows, %pins, %shards) : (i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  func.return %effective, %shared, %state, %terminal, %allocations, %views, %origins, %draft, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+}

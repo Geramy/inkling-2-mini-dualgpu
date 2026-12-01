@@ -1,0 +1,62 @@
+// Weight slice gather, the preparer command the residency policy declares.
+//
+// This lives in the package's provider sources rather than in weights.loom
+// because the policy program is compiled with "prepare_weight" as its only
+// root, while the command it declares is compiled separately by the device JIT
+// from the model's own providers - runtime/parameter/weights.c:525 passes the
+// declared stage root to loom_runtime_jit_compile_async against that JIT. A
+// command defined inside the policy file is therefore invisible and the stage
+// fails to resolve.
+
+target.decl @inkling_execution
+
+config.decl @inkling.slice.rows : %value: index where [range(%value, 1, 2147483647)]
+
+config.decl @inkling.slice.source_row_bytes : %value: index where [range(%value, 4, 1048576)]
+
+config.decl @inkling.slice.first_byte : %value: index where [range(%value, 0, 1048576)]
+
+config.decl @inkling.slice.slice_bytes : %value: index where [range(%value, 4, 1048576)]
+
+// Copies this card's byte range out of every source row into a tensor that
+// holds only those ranges. Both extents are whole superblocks of the source
+// encoding, so no block's bytes and no block-to-scale association is disturbed
+// and no summation order changes; this moves bytes and nothing else.
+kernel.def export("inkling_weight_slice_rows") @inkling_weight_slice_rows(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%final: buffer, %staged: buffer) {
+  %c4 = index.constant 4 : offset
+  %c4i = index.constant 4 : index
+  %threads = index.constant 256 : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %source_row = config.get @inkling.slice.source_row_bytes : index
+  %first = config.get @inkling.slice.first_byte : index
+  %slice = config.get @inkling.slice.slice_bytes : index
+  %words = index.div %slice, %c4i : index
+  %source_row_bytes = index.cast %source_row : index to offset
+  %first_bytes = index.cast %first : index to offset
+  %slice_bytes = index.cast %slice : index to offset
+  %row_source = index.scale %row, %source_row_bytes : index, offset -> offset
+  %row_source_slice = index.add %row_source, %first_bytes : offset
+  %row_final = index.scale %row, %slice_bytes : index, offset -> offset
+  scf.for %w = [%lane to %words step %threads] {
+    %byte = index.scale %w, %c4 : index, offset -> offset
+    %from = index.add %row_source_slice, %byte : offset
+    %to = index.add %row_final, %byte : offset
+    %in = buffer.view %staged[%from] : buffer -> view<1xi32>
+    %out = buffer.view %final[%to] : buffer -> view<1xi32>
+    %value = view.load %in[0] : view<1xi32> -> i32
+    view.store %value, %out[0] : i32, view<1xi32>
+  }
+  kernel.return
+}
+
+command.def public target(@inkling_execution) @inkling_weight_slice() launch(%final: buffer, %staged: buffer) {
+  %rows = config.get @inkling.slice.rows : index
+  kernel.launch @inkling_weight_slice_rows[%rows](%final, %staged) : [index](buffer, buffer)
+  command.return
+}
+
