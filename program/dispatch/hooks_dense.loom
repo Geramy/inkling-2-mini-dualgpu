@@ -109,7 +109,12 @@ command.def public target(@inkling_execution) @inkling_hook_embed() launch(%para
   command.return
 }
 
-command.def public target(@inkling_execution) @inkling_hook_head() launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer, %outputs: buffer, %residual: buffer) {
+config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+
+// One cross-card reduce, defined in program/kernel/peer_sync.loom.
+command.decl @inkling_peer_reduce(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer)
+
+command.def public target(@inkling_execution) @inkling_hook_head() launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer, %outputs: buffer, %residual: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer) {
   %cap = config.get @inkling.tokens : index
   %span_cap = config.get @inkling.spans : index
   %capid = config.get @inkling.capture_id : index
