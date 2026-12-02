@@ -429,7 +429,7 @@ that depth needs N=4. Re-measure the 16 KiB figure against the current build.
 ## 9. Conventions
 
 - **Nothing** written into any repo, commit message, PR or comment may reference
-  AI assistance, Claude, Anthropic or Codex. No co-author trailers. A commit
+  AI assistance, or name any AI vendor, model or tool. No co-author trailers. A commit
   message is a subject and a body describing the change; it ends at the last line
   of real content.
 - **No option gates on the serving path.** A proven path becomes the default.
