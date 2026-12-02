@@ -30,9 +30,10 @@ The single-card program it was derived from is on the `upstream` branch:
 ## Rules that are not negotiable
 
 **Nothing** written into this or any repo — code, comments, commit messages, PR
-descriptions, changelogs — may reference AI assistance, Claude, Anthropic or
-Codex. No co-author trailers. A commit message is a subject line and a body
-describing the change; it ends at the last line of real content.
+descriptions, changelogs — may reference AI assistance, or name any AI vendor,
+model or tool. No co-author trailers, no session or task links, no generated-with
+notices, no robot emoji. A commit message is a subject line and a body describing
+the change; it ends at the last line of real content.
 
 **Edit `program/` directly. Never write a patch script.** The work was once a
 chain of 35 scripts replayed against a pristine copy, which meant the artifact
