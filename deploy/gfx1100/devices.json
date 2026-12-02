@@ -34,7 +34,8 @@
       "placement": {
         "device": "gpu0"
       },
-      "pool_backing": "fixed"
+      "pool_backing": "fixed",
+      "uncached": true
     },
     "ring.1": {
       "devices": [
@@ -44,7 +45,8 @@
       "placement": {
         "device": "gpu1"
       },
-      "pool_backing": "fixed"
+      "pool_backing": "fixed",
+      "uncached": true
     }
   }
 }

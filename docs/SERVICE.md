@@ -168,9 +168,14 @@ partials the ring publishes must live in uncached memory for the peer card to
 see them. The elastic ring pools with `memory_bytes` of `64mib` in
 `deploy/devices-twopool.json` do not work on gfx11.
 
-The C tree currently selects uncached memory by the pool name `ring*`, so the
-ring pools must keep names beginning `ring`. A pool setting is replacing the
-name match (bead bd-vz7.12).
+Each ring pool also sets `"uncached": true`, which asks for uncached native
+memory. The configuration parser rejects `uncached` together with elastic
+backing or `memory_bytes`, naming the pool. Builds from before commit 6709fe830b
+(hrx-system `tp/merged-all`) chose uncached memory by a pool name beginning
+`ring` and do not know this key. With this build a pool named `ring` without the
+key is cached; on the W7900 host that configuration returned wrong text that
+varied from run to run, and the same pools with `"uncached": true` answered 391
+five times in a row.
 
 ### Mutual exclusion
 
