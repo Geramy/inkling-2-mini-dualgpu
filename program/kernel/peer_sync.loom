@@ -583,10 +583,10 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
 command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
   %cap = config.get @inkling.tokens : index
   %hidden = config.get @inkling.hidden : index
-  %lane_span = index.constant 1024 : index
-  %lane_span_less = index.constant 1023 : index
-  %band_reach = index.add %hidden, %lane_span_less : index
-  %bands = index.div %band_reach, %lane_span : index
+  %c8i = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %vectors = index.div %hidden, %c8i : index
+  %bands = index.div %vectors, %threads : index
   %publish_exchange = index.constant 4 : index
   %packet = config.get @inkling.packet_capacity : index
   %lane_bytes = index.constant 9216 : offset
