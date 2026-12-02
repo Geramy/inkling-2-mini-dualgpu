@@ -1,0 +1,16 @@
+{
+  "name": "tp0",
+  "device": "gpu0",
+  "pool": "store.0",
+  "ring_pool": "ring.0",
+  "model": {
+    "path": "%h/tp/pkg-tp/model.json",
+    "preset": "chat-r9700"
+  },
+  "definition": {
+    "kind": "text",
+    "context_capacity": 32768
+  },
+  "shards": 2,
+  "shard": 0
+}

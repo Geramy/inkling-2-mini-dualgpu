@@ -1,0 +1,24 @@
+#!/bin/bash
+# usage: run_cfg.sh LABEL PORT GPUS(comma list, 1 or 2) [PROGRAM_DIR]
+set -u
+H=$(cd "$(dirname "$0")" && pwd)
+LABEL=$1; PORT=$2; GPUS=$3; PROG=${4:-}
+D=$HOME/tp/bench/$LABEL; mkdir -p "$D" "$HOME/analysis"
+PKG=$HOME/tp/pkg-tp
+if [ -n "$PROG" ]; then
+  PKG=$D/pkg; rm -rf "$PKG"; mkdir -p "$PKG"
+  cp -a "$HOME/tp/pkg-tp/." "$PKG/"; rm -rf "$PKG/program"; cp -a "$PROG" "$PKG/program"
+fi
+python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"
+IFS=, read -r _ G1 <<< "$GPUS"
+ARGS="--devices=$D/devices.json --model=$D/deploy-s0.json"
+[ -n "${G1:-}" ] && ARGS="$ARGS --model=$D/deploy-s1.json"
+nohup setsid "$HOME/tp/loom-serve" $ARGS --listen=127.0.0.1:$PORT > "$D/server.log" 2>&1 < /dev/null &
+SP=$!
+for i in $(seq 1 120); do
+  grep -q '"event":"ready"' "$D/server.log" 2>/dev/null && break
+  kill -0 $SP 2>/dev/null || { echo "server died: $(grep -vE '^\s+0x' "$D/server.log" | tail -3)"; exit 1; }
+  sleep 1
+done
+PORT=$PORT MODEL=bench0 python3 -I "$H/bench.py" "$LABEL" || echo "bench failed"
+pkill -f "devices=$D/devices.json"; sleep 3

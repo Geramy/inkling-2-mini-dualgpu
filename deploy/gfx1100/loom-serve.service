@@ -1,0 +1,16 @@
+[Unit]
+Description=loom-serve two-card tensor-parallel Inkling-2-Mini
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/tp
+ExecStart=%h/tp/loom-serve --devices=%h/tp/service/devices.json --model=%h/tp/service/deploy-s0.json --model=%h/tp/service/deploy-s1.json --listen=0.0.0.0:8000
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/tp/service/loom-serve.log
+StandardError=append:%h/tp/service/loom-serve.log
+LimitMEMLOCK=infinity
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target

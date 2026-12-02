@@ -1,5 +1,11 @@
 # Running loom-serve as a service
 
+Two machines are described. The first part is the 4x R9700 machine (gfx1201,
+`10.10.12.41`, user `nexus`). The W7900 host (gfx1100, `10.6.132.151`, user
+`gloveles`) is described in its own section at the end.
+
+## R9700 host (gfx1201, 10.10.12.41)
+
 Two-card tensor-parallel Inkling-2-Mini, served at `http://10.10.12.41:8000`
 as a `systemd --user` unit owned by `nexus`.
 
@@ -103,3 +109,70 @@ The unit's flags are the real ones: `--devices=`, repeated `--model=` (not
 `--deploy=`), and `--listen=host:port` (not `--port=`). Default binding would be
 `127.0.0.1:8080`, which is unreachable from the network, so it binds
 `0.0.0.0:8000` explicitly.
+
+## W7900 host (gfx1100, 10.6.132.151)
+
+Ubuntu 26.10 on host `shark-mkm-x`, four Radeon Pro W7900 cards of 48 GiB each,
+user `gloveles`. The service is a `systemd --user` unit running the same
+two-card tensor-parallel program on cards 0 and 1.
+
+| | |
+|---|---|
+| unit | `loom-serve.service` (`~/.config/systemd/user/`) |
+| endpoint | `http://10.6.132.151:8000` -- models `tp0`, `tp1` |
+| config | `~/tp/service/` -- `devices.json`, `deploy-s0.json`, `deploy-s1.json` |
+| log | `~/tp/service/loom-serve.log` |
+| geometry | `shards: 2`, `context_capacity: 32768` |
+| sources | `deploy/gfx1100/` |
+
+The files in `deploy/gfx1100/` use `%h` for the home directory. The unit
+expands it itself; the JSON documents do not, so substitute it when installing:
+
+```bash
+mkdir -p ~/.config/systemd/user ~/tp/service
+cp deploy/gfx1100/loom-serve.service ~/.config/systemd/user/
+for f in devices.json deploy-s0.json deploy-s1.json; do
+  sed "s#%h#$HOME#g" deploy/gfx1100/$f > ~/tp/service/$f
+done
+systemctl --user daemon-reload
+```
+
+### On and off
+
+```bash
+systemctl --user start   loom-serve
+systemctl --user stop    loom-serve
+systemctl --user restart loom-serve
+systemctl --user is-active loom-serve
+tail -f ~/tp/service/loom-serve.log
+```
+
+After a host reboot the user service restarts on its own and takes cards 0 and 1.
+
+### Requests
+
+Requests must name the model `tp0`; the exchange runs across both shards from
+there.
+
+```bash
+curl -s http://10.6.132.151:8000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tp0","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":60,"temperature":0}'
+```
+
+### Ring pools must be fixed and uncached
+
+The ring pools in `devices.json` set `"pool_backing": "fixed"` and no
+`memory_bytes`. gfx11 has no L2 write-back for a system-scope release, so the
+partials the ring publishes must live in uncached memory for the peer card to
+see them. The elastic ring pools with `memory_bytes` of `64mib` in
+`deploy/devices-twopool.json` do not work on gfx11.
+
+The C tree currently selects uncached memory by the pool name `ring*`, so the
+ring pools must keep names beginning `ring`. A pool setting is replacing the
+name match (bead bd-vz7.12).
+
+### Mutual exclusion
+
+`loom-serve` and the vLLM stack cannot run at the same time; stop one before
+starting the other, as on the R9700 host.
