@@ -14,6 +14,9 @@ if os.environ.get("PENDING"):
     definition["pending_requests"] = int(os.environ["PENDING"])
 if os.environ.get("DEFEXTRA"):
     definition.update(json.loads(os.environ["DEFEXTRA"]))
+if os.environ.get("NONSPECIAL"):
+    with open(f"{pkg}/llm_config.json") as handle:
+        definition["nonspecial_tokens"] = json.load(handle)["chat"]["nonspecial_tokens"]
 
 devices = {f"gpu{i}": {"uri": f"amdgpu://{g}"} for i, g in enumerate(gpus)}
 pools = {}

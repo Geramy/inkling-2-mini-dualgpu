@@ -177,6 +177,40 @@ key is cached; on the W7900 host that configuration returned wrong text that
 varied from run to run, and the same pools with `"uncached": true` answered 391
 five times in a row.
 
+### Chat markers and K/V reuse
+
+The upstream tokenizer marks the chat marker tokens special, and the server hides
+special tokens when it decodes, so the Loom chat program never sees
+`<|content_thinking|>` and the other markers. Reasoning then arrives inside
+`content`, no completion is reusable, and the session cache, prefix cache and
+checkpoints do nothing: every request reported `cached_tokens` 0. The deployment
+definition key `nonspecial_tokens` lists the tokens to decode anyway; the gfx1100
+shard documents carry the twelve in `chat.nonspecial_tokens` of
+`package/llm_config.json`. The end-of-sequence tokens stay hidden.
+
+### Spilling parked K/V to disk
+
+`spill_directory`, `spill_ram_percent` (default 25, of host MemTotal) and
+`spill_ram_bytes` in the deployment definition keep parked checkpoint K/V in host
+RAM up to the budget and write the oldest-parked snapshots to files in the
+directory past it. `checkpoint_capacity` sets how many checkpoints can be pinned.
+
+Measured on one card of the W7900 host, 32 streams of 1000 to 12000 tokens, each
+planted under `X-Loom-Session`, pinned with `POST /v1/checkpoints/NAME`, parked
+with `.../suspend` and resumed with `X-Loom-Checkpoint`: with every park written to
+disk (10.9 GB in 32 files) all 32 streams recalled their own planted number and
+164885 of 165461 prompt tokens came back cached; with a 4 GB RAM budget 21 of 32
+snapshots were on disk and the results were the same. A resumed request must
+resend the assistant turn with its `reasoning_content`, and checkpoint calls need
+the `X-Loom-Model` header and a retry on 503 `model control queue is full`.
+
+One truncated spill file failed exactly one resume (15 of 16 succeeded) and every
+checkpoint could still be released.
+
+Not working yet: on the two-card pair a resume is refused with `checkpoint is not
+pinned`, because checkpoint calls reach one shard while the request is mirrored to
+both. Use one card per process for this.
+
 ### Mutual exclusion
 
 `loom-serve` and the vLLM stack cannot run at the same time; stop one before
