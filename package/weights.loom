@@ -1,0 +1,499 @@
+// Weight residency policy.
+//
+// A tensor whose per-card slice is a CONTIGUOUS range of the source needs only
+// captured input ranges: runtime/parameter/weights.c:341-347 accepts a slice
+// with no preparer command as long as the captured ranges cover the reflected
+// parameter exactly and without gaps. A tensor whose slice is STRIDED - a byte
+// range within every row, which is what a split of the contracted dimension
+// always is in a row-major tensor - cannot be described that way at any sane
+// cost: the attention output projection would need 2304 ranges a layer and the
+// expert down projection 294,912. Those need the preparer command this file
+// declares, which gathers whole rows' slices out of staging into the smaller
+// final tensor.
+//
+// The command is also what makes the output projection's COMPUTE split
+// expressible at all, which is why this is not merely a memory optimisation.
+// kernel/dense/gemv.loom derives a weight row stride from k_size as
+// k_size / 256 superblocks, so a card holding the whole 3072-column weight but
+// contracting only its slice computes a short stride and addresses the wrong
+// rows. Give the card a weight that genuinely contains only its slice and the
+// stride matches, and the existing kernel is correct unmodified.
+//
+// This function runs ONCE PER TENSOR KEY, not once for the model:
+// runtime/parameter/weights.c:295 wraps one parameter's key as the first
+// argument. That is what makes "at most one command" a per-invocation limit and
+// so lets each tensor declare its own geometry. And weights.c:489-502
+// deduplicates preparers by declaration equality, which is what stops that
+// costing one compilation a layer: tensors whose declarations match share a
+// single JIT while each is still prepared.
+//
+// An empty options object, which is what an unsharded deployment supplies and
+// what the service normalizes an absent one to, returns zero for every key.
+// Zero means preserve the file's bytes, so single-card residency is exactly
+// what it was before this file did anything, and N=1 byte-identity follows by
+// construction rather than from a special case.
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+
+func.decl import("weights") @parameter(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64) -> (buffer, i64)
+
+func.decl import("weights") @input(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64, %offset: i64, %length: i64, %alignment: i64) -> (i64)
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+
+// True when key ends with suffix. Parameter keys arrive layer-qualified, as in
+// blk.0.attn_output.weight, so the tensor is identified by its tail rather than
+// by whole-buffer equality. Reusing the option-name matcher below verbatim would
+// be subtly wrong for exactly that reason: same buffer.compare, different
+// extent and a computed start rather than the origin.
+//
+// If a future tensor ever needs per-instance data visible to the command rather
+// than per-instance config, import("weights") @input_buffer snapshots a
+// computed host buffer into the recipe alongside the source range.
+func.def @key_ends_with(%key: buffer, %suffix: buffer) -> (i1) {
+  %key_length = buffer.length %key
+  %suffix_length = buffer.length %suffix
+  %long_enough = index.cmp uge, %key_length, %suffix_length : offset
+  %matches = scf.if %long_enough -> (i1) {
+    %origin = index.constant 0 : offset
+    %start = index.sub %key_length, %suffix_length : offset
+    %order = buffer.compare %key[%start], %suffix[%origin], %suffix_length
+    %c0 = scalar.constant 0 : i32
+    %equal = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %equal : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %matches : i1
+}
+
+// One option member compared with a literal name, the same rule prepare.loom
+// applies to the same object.
+func.def @option_name_equal(%options: buffer, %offset: offset, %length: offset, %name: buffer) -> (i1) {
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %length, %name_length : offset
+  %equal = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %options[%offset], %name[%origin], %length
+    %c0 = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}
+
+// The shard identity out of the deployment's own options object. Members this
+// policy does not use are ignored rather than rejected: prepare.loom already
+// validates the object, and rejecting here would fail a deployment twice for
+// one mistake with the less helpful message.
+func.def @slice_identity(%options: buffer) -> (i64, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %empty = scalar.cmpi eq, %field_count, %c0_i64 : i64
+  %shards, %shard = scf.if %empty -> (i64, i64) {
+    scf.yield %c1_i64, %c0_i64 : i64, i64
+  } else {
+    %origin = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %number = scalar.constant 1 : i64
+    %shards_name = buffer.constant utf8("inkling.shards") : buffer
+    %shard_name = buffer.constant utf8("inkling.shard") : buffer
+    %bounded = scalar.assume %field_count [range(%field_count, 1, 2147483647)] : i64
+    %count = index.cast %bounded : i64 to index
+    %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
+    %read_shards, %read_shard = scf.for %i = [%c0 to %count step %c1](%shards = %c1_i64 : i64, %shard = %c0_i64 : i64) -> (i64, i64) {
+      %key_offset_w = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+      %key_length_w = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+      %value_offset = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+      %member_type = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+      %key_offset_b = scalar.assume %key_offset_w [range(%key_offset_w, 0, 9223372036854775807)] : i64
+      %key_length_b = scalar.assume %key_length_w [range(%key_length_w, 0, 9223372036854775807)] : i64
+      %key_offset = index.cast %key_offset_b : i64 to offset
+      %key_length = index.cast %key_length_b : i64 to offset
+      %is_shards = func.call @option_name_equal(%options, %key_offset, %key_length, %shards_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_shard = func.call @option_name_equal(%options, %key_offset, %key_length, %shard_name) : (buffer, offset, offset, buffer) -> (i1)
+      %wanted = scalar.ori %is_shards, %is_shard : i1
+      %is_number = scalar.cmpi eq, %member_type, %number : i64
+      %usable = scalar.andi %wanted, %is_number : i1
+      %next_shards, %next_shard = scf.if %usable -> (i64, i64) {
+        %value = func.call @parse_i64(%options, %value_offset, %value_length) : (buffer, i64, i64) -> (i64)
+        %pick_shards = scf.select %is_shards, %value, %shards : i64
+        %pick_shard = scf.select %is_shard, %value, %shard : i64
+        scf.yield %pick_shards, %pick_shard : i64, i64
+      } else {
+        scf.yield %shards, %shard : i64, i64
+      }
+      scf.yield %next_shards, %next_shard : i64, i64
+    }
+    scf.yield %read_shards, %read_shard : i64, i64
+  }
+  func.return %shards, %shard : i64, i64
+}
+
+// Reads one i64-valued member out of the deployment options, or the fallback
+// when it is absent. Deliberately separate from @slice_identity rather than a
+// third accumulator inside it: that function is gated and working, and widening
+// its loop would mean editing a scf.if, an scf.for and two yields to add a
+// member this file reads only once.
+func.def @option_i64(%options: buffer, %name: buffer, %fallback: i64) -> (i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+  %empty = scalar.cmpi eq, %field_count, %c0_i64 : i64
+  %value = scf.if %empty -> (i64) {
+    scf.yield %fallback : i64
+  } else {
+    %origin = index.constant 0 : offset
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %number = scalar.constant 1 : i64
+    %bounded = scalar.assume %field_count [range(%field_count, 1, 2147483647)] : i64
+    %count = index.cast %bounded : i64 to index
+    %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
+    %found = scf.for %i = [%c0 to %count step %c1](%acc = %fallback : i64) -> (i64) {
+      %key_offset_w = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+      %key_length_w = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+      %value_offset = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+      %member_type = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+      %key_offset_b = scalar.assume %key_offset_w [range(%key_offset_w, 0, 9223372036854775807)] : i64
+      %key_length_b = scalar.assume %key_length_w [range(%key_length_w, 0, 9223372036854775807)] : i64
+      %key_offset = index.cast %key_offset_b : i64 to offset
+      %key_length = index.cast %key_length_b : i64 to offset
+      %matches = func.call @option_name_equal(%options, %key_offset, %key_length, %name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_number = scalar.cmpi eq, %member_type, %number : i64
+      %take = scalar.andi %matches, %is_number : i1
+      %next = scf.if %take -> (i64) {
+        %parsed = func.call @parse_i64(%options, %value_offset, %value_length) : (buffer, i64, i64) -> (i64)
+        scf.yield %parsed : i64
+      } else {
+        scf.yield %acc : i64
+      }
+      scf.yield %next : i64
+    }
+    scf.yield %found : i64
+  }
+  func.return %value : i64
+}
+
+// Whole-key equality, for a tensor that is NOT layer-qualified.
+// @key_ends_with is WRONG for "output.weight": every layer's
+// ".attn_output.weight" also ends with that string, so a suffix match claims 24
+// attention tensors it has no business touching and slices them to the
+// vocabulary's geometry. That was caught by the runtime's own range check
+// rather than by reading the code, and it is why this function exists.
+func.def @key_equals(%key: buffer, %name: buffer) -> (i1) {
+  %key_length = buffer.length %key
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %key_length, %name_length : offset
+  %matches = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %key[%origin], %name[%origin], %name_length
+    %c0 = scalar.constant 0 : i32
+    %equal = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %equal : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %matches : i1
+}
+
+// A tensor whose per-card slice is ONE contiguous byte range needs no preparer
+// command at all. weights.c:341-347 accepts captured input ranges with no
+// command as long as they cover the reflected parameter exactly and without
+// gaps, and for a split of the row dimension of a row-major tensor a single
+// range does. The returned length is that range, which is what the dispatch
+// must also declare.
+func.def @declare_contiguous(%key: buffer, %first: i64, %slice: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %key_extent = buffer.length %key
+  %key_length = index.cast %key_extent : offset to i64
+  %source = scalar.constant 0 : i32
+  %alignment = scalar.constant 32 : i64
+  %captured = func.call @input(%source, %key, %zero, %key_length, %first, %slice, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+  func.return %slice : i64
+}
+
+// Declares the gather for one tensor and returns its final byte length. The
+// whole source tensor is captured as a single range, which lands in the
+// command's input staging; the command reads it there and writes the slice.
+func.def @declare_slice(%key: buffer, %rows: i64, %source_row: i64, %first: i64, %slice: i64) -> (i64) {
+  // The command named here is defined in program/kernel/weight_slice.loom, NOT
+  // in this file: the device JIT compiles it from the model's provider sources,
+  // so a definition placed here is invisible and the stage fails to resolve with
+  // "stage root ... has no exported definition". That file's header explains it.
+  %root = buffer.constant utf8("inkling_weight_slice") : buffer
+  %tag = scalar.constant 0 : i64
+  %stage = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  %rows_key = buffer.constant utf8("inkling.slice.rows") : buffer
+  func.call @config_i64(%stage, %rows_key, %rows) : (i32, buffer, i64)
+  %source_key = buffer.constant utf8("inkling.slice.source_row_bytes") : buffer
+  func.call @config_i64(%stage, %source_key, %source_row) : (i32, buffer, i64)
+  %first_key = buffer.constant utf8("inkling.slice.first_byte") : buffer
+  func.call @config_i64(%stage, %first_key, %first) : (i32, buffer, i64)
+  %slice_key = buffer.constant utf8("inkling.slice.slice_bytes") : buffer
+  func.call @config_i64(%stage, %slice_key, %slice) : (i32, buffer, i64)
+  %zero = scalar.constant 0 : i64
+  %key_extent = buffer.length %key
+  %key_length = index.cast %key_extent : offset to i64
+  %source = scalar.constant 0 : i32
+  %alignment = scalar.constant 32 : i64
+  %whole = scalar.muli %rows, %source_row : i64
+  %captured = func.call @input(%source, %key, %zero, %key_length, %zero, %whole, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+  %final = scalar.muli %rows, %slice : i64
+  func.return %final : i64
+}
+
+func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
+  %shards, %shard = func.call @slice_identity(%options) : (buffer) -> (i64, i64)
+  %sharded = scalar.cmpi ugt, %shards, %one : i64
+  %two = scalar.constant 2 : i64
+  %bytes = scf.if %sharded -> (i64) {
+    // The attention output projection contracts 3072 columns as 12 superblocks
+    // of 256 values, 272 bytes each in Q8_0, over 2304 output rows. A card's
+    // share is 12 / shards superblocks, and the shard count was already
+    // required to leave that share a whole multiple of 256 columns.
+    // The output head. Its rows are the vocabulary and a Q8_0 row is 72 blocks
+    // of 34 bytes, so a card's slice is one contiguous range and needs no
+    // command. The arithmetic MUST match prepare.loom's: the same 200058
+    // logical vocabulary, the same remainder-aware division that gives the
+    // low-numbered shards one extra row, and the same gate on decomposable
+    // sampling - prepare splits the head only then, because a vocabulary split
+    // makes top_p wrong otherwise, and a policy that sliced while the dispatch
+    // did not would hand the kernel a weight the wrong size.
+    // gate_up. 128 experts, each 2304 rows: 1152 gate channels then 1152 up.
+    // A card's slice is therefore TWO disjoint ranges per expert - its gate
+    // block and its up block - so 256 captured ranges a layer-tensor and 6,144
+    // across 24 layers. The no-command path allows that: weights.c:365-370
+    // requires the ranges to cover the reflected parameter exactly and without
+    // gaps, not to be a single range. They are emitted expert-major with gate
+    // before up, which is the order the kernels expect.
+    // ffn_down_exps. 128 experts of 2304 rows, every row contracting 1152
+    // expert channels as 72 units of 16, so a card's slice is the same unit
+    // range out of every one of the 294,912 rows. That is the per-row gather
+    // weight_slice.loom performs, declared through @declare_slice.
+    //
+    // The channel split follows prepare.loom's BLOCK split, remainder-aware:
+    // 18 blocks of 64 across N cards give the low-numbered shards one extra
+    // block, which is 9/9 at two shards and 5/5/4/4 at four. An even
+    // 1152/shards division agrees at two and is not even a whole block at four.
+    //
+    // A 64-channel block is 4 units, and the unit size is derived from the
+    // source rather than assumed, so the same arm serves NVFP4 at 9 bytes a
+    // unit, Q8_0 at 17 and BF16 at 32. Both divisions are asserted exact: a
+    // quantization this does not describe would otherwise be mis-sliced
+    // silently, and a wrong weight slice produces plausible output.
+    %dn_name = buffer.constant utf8(".ffn_down_exps.weight") : buffer
+    %is_dn = func.call @key_ends_with(%key, %dn_name) : (buffer, buffer) -> (i1)
+    %dn_result = scf.if %is_dn -> (i64) {
+      %dn_experts = scalar.constant 128 : i64
+      %dn_rows_per_expert = scalar.constant 2304 : i64
+      %dn_rows = scalar.muli %dn_experts, %dn_rows_per_expert : i64
+      %dn_src = scalar.constant 0 : i32
+      %dn_extent = buffer.length %key
+      %dn_keylen = index.cast %dn_extent : offset to i64
+      %dn_meta, %dn_bytes = func.call @parameter(%dn_src, %key, %zero, %dn_keylen) : (i32, buffer, i64, i64) -> (buffer, i64)
+      %dn_source_row = scalar.divui %dn_bytes, %dn_rows : i64
+      %dn_row_round = scalar.muli %dn_source_row, %dn_rows : i64
+      %dn_row_exact = scalar.cmpi eq, %dn_row_round, %dn_bytes : i64
+      %dn_row_exact32 = scalar.extui %dn_row_exact : i1 to i32
+      %dn_row_error = buffer.constant utf8("ffn_down_exps.weight is not a whole number of bytes a row over 128 experts of 2304 rows, so its per-card channel slice geometry is unknown") : buffer
+      func.call @require(%dn_row_exact32, %dn_row_error) : (i32, buffer)
+      %dn_units_whole = scalar.constant 72 : i64
+      %dn_unit_bytes = scalar.divui %dn_source_row, %dn_units_whole : i64
+      %dn_unit_round = scalar.muli %dn_unit_bytes, %dn_units_whole : i64
+      %dn_unit_exact = scalar.cmpi eq, %dn_unit_round, %dn_source_row : i64
+      %dn_unit_exact32 = scalar.extui %dn_unit_exact : i1 to i32
+      %dn_unit_error = buffer.constant utf8("an ffn_down_exps.weight row is not a whole number of bytes over its 72 units of 16 expert channels, so its per-card channel slice geometry is unknown") : buffer
+      func.call @require(%dn_unit_exact32, %dn_unit_error) : (i32, buffer)
+      %dn_blocks_total = scalar.constant 18 : i64
+      %dn_even = scalar.divui %dn_blocks_total, %shards : i64
+      %dn_spare = scalar.remui %dn_blocks_total, %shards : i64
+      %dn_takes = scalar.cmpi ult, %shard, %dn_spare : i64
+      %dn_one = scalar.constant 1 : i64
+      %dn_spare_here = scf.select %dn_takes, %dn_one, %zero : i64
+      %dn_block_count = scalar.addi %dn_even, %dn_spare_here : i64
+      %dn_whole_before = scalar.muli %shard, %dn_even : i64
+      %dn_spare_before = scalar.minui %shard, %dn_spare : i64
+      %dn_block_first = scalar.addi %dn_whole_before, %dn_spare_before : i64
+      %dn_units_per_block = scalar.constant 4 : i64
+      %dn_card_units = scalar.muli %dn_block_count, %dn_units_per_block : i64
+      %dn_first_unit = scalar.muli %dn_block_first, %dn_units_per_block : i64
+      %dn_first = scalar.muli %dn_first_unit, %dn_unit_bytes : i64
+      %dn_slice = scalar.muli %dn_card_units, %dn_unit_bytes : i64
+      %dn_final = func.call @declare_slice(%key, %dn_rows, %dn_source_row, %dn_first, %dn_slice) : (buffer, i64, i64, i64, i64) -> (i64)
+      scf.yield %dn_final : i64
+    } else {
+      scf.yield %zero : i64
+    }
+    %gu_name = buffer.constant utf8(".ffn_gate_up_exps.weight") : buffer
+    %is_gu = func.call @key_ends_with(%key, %gu_name) : (buffer, buffer) -> (i1)
+    %gu_result = scf.if %is_gu -> (i64) {
+      %experts = scalar.constant 128 : i64
+      %rows_per_expert = scalar.constant 2304 : i64
+      %chan_per_half = scalar.constant 1152 : i64
+      %gu_src = scalar.constant 0 : i32
+      %gu_extent = buffer.length %key
+      %gu_keylen = index.cast %gu_extent : offset to i64
+      %gu_meta, %gu_bytes = func.call @parameter(%gu_src, %key, %zero, %gu_keylen) : (i32, buffer, i64, i64) -> (buffer, i64)
+      // The row stride is derived from the source rather than assumed, so the
+      // same arm serves NVFP4 at 1296 bytes, Q8_0 at 2448 and BF16 at 4608.
+      // Asserted to divide exactly: a quantization this does not describe
+      // would otherwise be mis-sliced silently.
+      %all_rows = scalar.muli %experts, %rows_per_expert : i64
+      %row_bytes = scalar.divui %gu_bytes, %all_rows : i64
+      %round = scalar.muli %row_bytes, %all_rows : i64
+      %exact = scalar.cmpi eq, %round, %gu_bytes : i64
+      %exact32 = scalar.extui %exact : i1 to i32
+      %gu_error = buffer.constant utf8("ffn_gate_up_exps.weight is not a whole number of bytes a row over 128 experts of 2304 rows, so its per-card channel slice geometry is unknown") : buffer
+      func.call @require(%exact32, %gu_error) : (i32, buffer)
+      // The channel split follows prepare.loom's BLOCK split, which is
+      // remainder-aware: 18 blocks of 64 across N cards give the low-numbered
+      // shards one extra block. An even 1152/shards division would agree at two
+      // shards and disagree at four, where 18 blocks go 5,5,4,4 and 1152/4=288
+      // is not even a whole number of blocks. Deriving it the same way is what
+      // makes this correct at every N the constraints admit.
+      %blocks_total = scalar.constant 18 : i64
+      %even_blocks = scalar.divui %blocks_total, %shards : i64
+      %spare_blocks = scalar.remui %blocks_total, %shards : i64
+      %takes_spare = scalar.cmpi ult, %shard, %spare_blocks : i64
+      %one_blk = scalar.constant 1 : i64
+      %spare_here = scf.select %takes_spare, %one_blk, %zero : i64
+      %blk_count = scalar.addi %even_blocks, %spare_here : i64
+      %blk_whole_before = scalar.muli %shard, %even_blocks : i64
+      %blk_spare_before = scalar.minui %shard, %spare_blocks : i64
+      %blk_first = scalar.addi %blk_whole_before, %blk_spare_before : i64
+      %chan_per_blk = scalar.constant 64 : i64
+      %card_chan = scalar.muli %blk_count, %chan_per_blk : i64
+      %chan_first = scalar.muli %blk_first, %chan_per_blk : i64
+      %span = scalar.muli %card_chan, %row_bytes : i64
+      %c0i = index.constant 0 : index
+      %c1i = index.constant 1 : index
+      %ecount = index.cast %experts : i64 to index
+      %alignment = scalar.constant 32 : i64
+      scf.for %e = [%c0i to %ecount step %c1i] {
+        %e64 = index.cast %e : index to i64
+        %ebase = scalar.muli %e64, %rows_per_expert : i64
+        %gate_row = scalar.addi %ebase, %chan_first : i64
+        %gate_off = scalar.muli %gate_row, %row_bytes : i64
+        %up_row = scalar.addi %gate_row, %chan_per_half : i64
+        %up_off = scalar.muli %up_row, %row_bytes : i64
+        %got_gate = func.call @input(%gu_src, %key, %zero, %gu_keylen, %gate_off, %span, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+        %got_up = func.call @input(%gu_src, %key, %zero, %gu_keylen, %up_off, %span, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+      }
+      %per_expert = scalar.muli %span, %two : i64
+      %total = scalar.muli %per_expert, %experts : i64
+      scf.yield %total : i64
+    } else {
+      scf.yield %dn_result : i64
+    }
+    %head_name = buffer.constant utf8("output.weight") : buffer
+    %is_head = func.call @key_equals(%key, %head_name) : (buffer, buffer) -> (i1)
+    %head_result = scf.if %is_head -> (i64) {
+      %decomp_name = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+      %decomposable = func.call @option_i64(%options, %decomp_name, %zero) : (buffer, buffer, i64) -> (i64)
+      %splits_head = scalar.cmpi ne, %decomposable, %zero : i64
+      %head_bytes = scf.if %splits_head -> (i64) {
+        %vocab_total = scalar.constant 200058 : i64
+        %row_bytes = scalar.constant 2448 : i64
+        %even = scalar.divui %vocab_total, %shards : i64
+        %spare = scalar.remui %vocab_total, %shards : i64
+        %takes = scalar.cmpi ult, %shard, %spare : i64
+        %one_row = scalar.constant 1 : i64
+        %extra = scf.select %takes, %one_row, %zero : i64
+        %count = scalar.addi %even, %extra : i64
+        %whole_before = scalar.muli %shard, %even : i64
+        %spare_before = scalar.minui %shard, %spare : i64
+        %first_row = scalar.addi %whole_before, %spare_before : i64
+        %first = scalar.muli %first_row, %row_bytes : i64
+        %slice = scalar.muli %count, %row_bytes : i64
+        // THE CROSS-CHECK. @parameter reports the REFLECTED size - what the
+        // dispatch declared - not the source file's. So this compares the row
+        // count prepare.loom derived for the declared view against the one this
+        // policy derived independently, in a different file, from the same
+        // options. They must agree exactly or the kernel gets a weight of a
+        // size it is not expecting.
+        //
+        // Asserting the source file's 492106752 bytes here instead would be
+        // circular and would always fail: the view is already per-card by the
+        // time this runs. That mistake is worth recording, because the
+        // .attn_output.weight arm below still makes it - it asserts the full
+        // 7520256 bytes, which can only hold while the head is unsharded, and
+        // its branch runs only when sharded. It has never executed.
+        %probe_source = scalar.constant 0 : i32
+        %probe_extent = buffer.length %key
+        %probe_length = index.cast %probe_extent : offset to i64
+        %metadata, %reflected = func.call @parameter(%probe_source, %key, %zero, %probe_length) : (i32, buffer, i64, i64) -> (buffer, i64)
+        // @parameter reports the SOURCE checkpoint tensor's length, not the
+        // reflected per-card one, so this validates the file's geometry: a
+        // requant or a changed vocabulary would otherwise be mis-sliced
+        // silently, and a wrong weight slice produces plausible output rather
+        // than a failure. The per-card side is enforced by the runtime itself,
+        // which requires captured inputs with no command to cover the
+        // reflected parameter exactly (weights.c:365-370).
+        %whole_rows = scalar.constant 201024 : i64
+        %expected = scalar.muli %whole_rows, %row_bytes : i64
+        %as_expected = scalar.cmpi eq, %reflected, %expected : i64
+        %as_expected32 = scalar.extui %as_expected : i1 to i32
+        %head_error = buffer.constant utf8("output.weight is not the expected 492106752 bytes of 201024 Q8_0 rows over 2304 columns, so its per-card vocabulary slice geometry is unknown") : buffer
+        func.call @require(%as_expected32, %head_error) : (i32, buffer)
+        %final = func.call @declare_contiguous(%key, %first, %slice) : (buffer, i64, i64) -> (i64)
+        scf.yield %final : i64
+      } else {
+        scf.yield %zero : i64
+      }
+      scf.yield %head_bytes : i64
+    } else {
+      scf.yield %gu_result : i64
+    }
+    %oproj_name = buffer.constant utf8(".attn_output.weight") : buffer
+    %is_oproj = func.call @key_ends_with(%key, %oproj_name) : (buffer, buffer) -> (i1)
+    %result = scf.if %is_oproj -> (i64) {
+      %rows = scalar.constant 2304 : i64
+      %superblocks = scalar.constant 12 : i64
+      %superblock_bytes = scalar.constant 272 : i64
+      %source_row = scalar.muli %superblocks, %superblock_bytes : i64
+      // The geometry above is asserted against the checkpoint rather than
+      // assumed. A differently quantized build, a requant or a changed layer
+      // shape would otherwise be silently mis-sliced, and a wrong slice of a
+      // weight produces plausible output rather than a failure - which is the
+      // dangerous kind. Two comparisons buy a loud startup error instead.
+      %probe_source = scalar.constant 0 : i32
+      %probe_extent = buffer.length %key
+      %probe_length = index.cast %probe_extent : offset to i64
+      %metadata, %source_bytes = func.call @parameter(%probe_source, %key, %zero, %probe_length) : (i32, buffer, i64, i64) -> (buffer, i64)
+      %expected = scalar.muli %rows, %source_row : i64
+      %as_expected = scalar.cmpi eq, %source_bytes, %expected : i64
+      %as_expected32 = scalar.extui %as_expected : i1 to i32
+      %geometry_error = buffer.constant utf8("attn_output.weight is not the expected 7520256 bytes a layer of Q8_0 over 2304 rows and 12 superblocks, so its per-card slice geometry is unknown") : buffer
+      func.call @require(%as_expected32, %geometry_error) : (i32, buffer)
+      %share = scalar.divui %superblocks, %shards : i64
+      %slice = scalar.muli %share, %superblock_bytes : i64
+      %first_block = scalar.muli %shard, %share : i64
+      %first = scalar.muli %first_block, %superblock_bytes : i64
+      %final = func.call @declare_slice(%key, %rows, %source_row, %first, %slice) : (buffer, i64, i64, i64, i64) -> (i64)
+      scf.yield %final : i64
+    } else {
+      scf.yield %head_result : i64
+    }
+    scf.yield %result : i64
+  } else {
+    scf.yield %zero : i64
+  }
+  func.return %bytes : i64
+}

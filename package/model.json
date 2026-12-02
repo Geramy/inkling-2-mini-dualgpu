@@ -1,0 +1,376 @@
+{
+  "schema_version": 1,
+  "model": {
+    "id": "thinkingmachines/Inkling-2-Mini",
+    "name": "Inkling 2 Mini",
+    "description": "Looped mixture-of-experts text model (24 layers, 48 visits, 128 NVFP4 experts) served from an Unsloth GGUF.",
+    "license": "mit"
+  },
+  "origins": {
+    "checkpoint": {
+      "kind": "hf",
+      "repository": "unsloth/Inkling-2-Mini-GGUF",
+      "revision": "ea0c79b2ecd73669e774c8519b79bfabfddbc027"
+    },
+    "document": {
+      "kind": "local",
+      "path": "/root/loom-pkg"
+    }
+  },
+  "programs": {
+    "source": {
+      "inputs": [
+        {
+          "path": "program/prepare.loom",
+          "data": [
+            {
+              "path": "weights.loom",
+              "origin": "@document/weights.loom"
+            },
+            {
+              "path": "llm_config.json",
+              "origin": "@document/llm_config.json"
+            }
+          ],
+          "origin": "@document/program/prepare.loom"
+        },
+        {
+          "path": "program/control/chat.loom",
+          "origin": "@document/program/control/chat.loom"
+        }
+      ],
+      "libraries": [
+        {
+          "path": "program/control/chat_json.loom",
+          "origin": "@document/program/control/chat_json.loom"
+        },
+        {
+          "path": "program/control/chat_sampler.loom",
+          "origin": "@document/program/control/chat_sampler.loom"
+        },
+        {
+          "path": "program/config.loom",
+          "origin": "@document/program/config.loom"
+        },
+        {
+          "path": "program/card_defaults.loom",
+          "origin": "@document/program/card_defaults.loom"
+        },
+        {
+          "path": "program/storage.loom",
+          "origin": "@document/program/storage.loom"
+        },
+        {
+          "path": "program/lib/vendor/epoch.loom",
+          "origin": "@document/program/lib/vendor/epoch.loom"
+        },
+        {
+          "path": "program/lib/vendor/storage.loom",
+          "origin": "@document/program/lib/vendor/storage.loom"
+        },
+        {
+          "path": "program/lib/vendor/packet.loom",
+          "origin": "@document/program/lib/vendor/packet.loom"
+        },
+        {
+          "path": "program/lib/vendor/feedback.loom",
+          "origin": "@document/program/lib/vendor/feedback.loom"
+        },
+        {
+          "path": "program/lib/vendor/span.loom",
+          "origin": "@document/program/lib/vendor/span.loom"
+        },
+        {
+          "path": "program/lib/vendor/q8_0.loom",
+          "origin": "@document/program/lib/vendor/q8_0.loom"
+        },
+        {
+          "path": "program/lib/media_stub.loom",
+          "origin": "@document/program/lib/media_stub.loom"
+        },
+        {
+          "path": "program/dispatch/targets.loom",
+          "origin": "@document/program/dispatch/targets.loom"
+        },
+        {
+          "path": "program/dispatch/spans.loom",
+          "origin": "@document/program/dispatch/spans.loom"
+        },
+        {
+          "path": "program/dispatch/capture.loom",
+          "origin": "@document/program/dispatch/capture.loom"
+        },
+        {
+          "path": "program/dispatch/visit.loom",
+          "origin": "@document/program/dispatch/visit.loom"
+        },
+        {
+          "path": "program/dispatch/layer.loom",
+          "origin": "@document/program/dispatch/layer.loom"
+        },
+        {
+          "path": "program/dispatch/model.loom",
+          "origin": "@document/program/dispatch/model.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_common.loom",
+          "origin": "@document/program/lib/inkling/dense_common.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_float.loom",
+          "origin": "@document/program/lib/inkling/dense_float.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_q8_0.loom",
+          "origin": "@document/program/lib/inkling/dense_q8_0.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_abi.loom",
+          "origin": "@document/program/lib/inkling/dense_abi.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_vec.loom",
+          "origin": "@document/program/lib/inkling/dense_vec.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_mm_wmma.loom",
+          "origin": "@document/program/lib/inkling/dense_mm_wmma.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_wmma.loom",
+          "origin": "@document/program/lib/inkling/dense_wmma.loom"
+        },
+        {
+          "path": "program/lib/inkling/dense_targets.loom",
+          "origin": "@document/program/lib/inkling/dense_targets.loom"
+        },
+        {
+          "path": "program/lib/inkling/targets_w64.loom",
+          "origin": "@document/program/lib/inkling/targets_w64.loom"
+        },
+        {
+          "path": "program/lib/inkling/attn_common.loom",
+          "origin": "@document/program/lib/inkling/attn_common.loom"
+        },
+        {
+          "path": "program/lib/inkling/attn_matrix.loom",
+          "origin": "@document/program/lib/inkling/attn_matrix.loom"
+        },
+        {
+          "path": "program/lib/inkling/attn_targets.loom",
+          "origin": "@document/program/lib/inkling/attn_targets.loom"
+        },
+        {
+          "path": "program/lib/inkling/experts_common.loom",
+          "origin": "@document/program/lib/inkling/experts_common.loom"
+        },
+        {
+          "path": "program/lib/inkling/experts_stage.loom",
+          "origin": "@document/program/lib/inkling/experts_stage.loom"
+        },
+        {
+          "path": "program/lib/inkling/experts_wmma.loom",
+          "origin": "@document/program/lib/inkling/experts_wmma.loom"
+        },
+        {
+          "path": "program/lib/inkling/nvfp4.loom",
+          "origin": "@document/program/lib/inkling/nvfp4.loom"
+        },
+        {
+          "path": "program/kernel/dense/norm.loom",
+          "origin": "@document/program/kernel/dense/norm.loom"
+        },
+        {
+          "path": "program/kernel/dense/embed.loom",
+          "origin": "@document/program/kernel/dense/embed.loom"
+        },
+        {
+          "path": "program/kernel/dense/gemv.loom",
+          "origin": "@document/program/kernel/dense/gemv.loom"
+        },
+        {
+          "path": "program/kernel/dense/gemv_split.loom",
+          "origin": "@document/program/kernel/dense/gemv_split.loom"
+        },
+        {
+          "path": "program/kernel/dense/gemm_q8_0.loom",
+          "origin": "@document/program/kernel/dense/gemm_q8_0.loom"
+        },
+        {
+          "path": "program/kernel/dense/gemm_f32.loom",
+          "origin": "@document/program/kernel/dense/gemm_f32.loom"
+        },
+        {
+          "path": "program/kernel/dense/gemm_bf16_wmma.loom",
+          "origin": "@document/program/kernel/dense/gemm_bf16_wmma.loom"
+        },
+        {
+          "path": "program/kernel/dense/head.loom",
+          "origin": "@document/program/kernel/dense/head.loom"
+        },
+        {
+          "path": "program/kernel/attn/attn_prep.loom",
+          "origin": "@document/program/kernel/attn/attn_prep.loom"
+        },
+        {
+          "path": "program/kernel/attn/attn_tile.loom",
+          "origin": "@document/program/kernel/attn/attn_tile.loom"
+        },
+        {
+          "path": "program/kernel/attn/attn_merge.loom",
+          "origin": "@document/program/kernel/attn/attn_merge.loom"
+        },
+        {
+          "path": "program/kernel/attn/attn_conv_commit.loom",
+          "origin": "@document/program/kernel/attn/attn_conv_commit.loom"
+        },
+        {
+          "path": "program/kernel/attn/attn_kv_append.loom",
+          "origin": "@document/program/kernel/attn/attn_kv_append.loom"
+        },
+        {
+          "path": "program/kernel/experts/router.loom",
+          "origin": "@document/program/kernel/experts/router.loom"
+        },
+        {
+          "path": "program/kernel/experts/routes.loom",
+          "origin": "@document/program/kernel/experts/routes.loom"
+        },
+        {
+          "path": "program/kernel/experts/gate_up.loom",
+          "origin": "@document/program/kernel/experts/gate_up.loom"
+        },
+        {
+          "path": "program/kernel/experts/down.loom",
+          "origin": "@document/program/kernel/experts/down.loom"
+        },
+        {
+          "path": "program/kernel/experts/down_w64.loom",
+          "origin": "@document/program/kernel/experts/down_w64.loom"
+        },
+        {
+          "path": "program/kernel/experts/combine.loom",
+          "origin": "@document/program/kernel/experts/combine.loom"
+        },
+        {
+          "path": "program/kernel/experts/gate_up_wmma.loom",
+          "origin": "@document/program/kernel/experts/gate_up_wmma.loom"
+        },
+        {
+          "path": "program/kernel/experts/down_wmma.loom",
+          "origin": "@document/program/kernel/experts/down_wmma.loom"
+        },
+        {
+          "path": "program/kernel/mix/mix_states.loom",
+          "origin": "@document/program/kernel/mix/mix_states.loom"
+        },
+        {
+          "path": "program/kernel/mix/ctrl.loom",
+          "origin": "@document/program/kernel/mix/ctrl.loom"
+        },
+        {
+          "path": "program/kernel/mix/conv_res.loom",
+          "origin": "@document/program/kernel/mix/conv_res.loom"
+        },
+        {
+          "path": "program/dispatch/hooks_dense.loom",
+          "origin": "@document/program/dispatch/hooks_dense.loom"
+        },
+        {
+          "path": "program/dispatch/hooks_attn.loom",
+          "origin": "@document/program/dispatch/hooks_attn.loom"
+        },
+        {
+          "path": "program/dispatch/hooks_mix.loom",
+          "origin": "@document/program/dispatch/hooks_mix.loom"
+        },
+        {
+          "path": "program/dispatch/hooks_experts.loom",
+          "origin": "@document/program/dispatch/hooks_experts.loom"
+        },
+        {
+          "path": "program/dispatch/stub_debug.loom",
+          "origin": "@document/program/dispatch/stub_debug.loom"
+        },
+        {
+          "path": "program/lib/vendor/sampling.loom",
+          "origin": "@document/program/lib/vendor/sampling.loom"
+        },
+        {
+          "path": "program/lib/vendor/random.loom",
+          "origin": "@document/program/lib/vendor/random.loom"
+        },
+        {
+          "path": "program/control/identity.loom",
+          "origin": "@document/program/control/identity.loom"
+        },
+        {
+          "path": "program/kernel/weight_slice.loom",
+          "origin": "@document/program/kernel/weight_slice.loom"
+        },
+        {
+          "path": "program/kernel/peer_sync.loom",
+          "origin": "@document/program/kernel/peer_sync.loom"
+        }
+      ]
+    }
+  },
+  "services": {
+    "chat": {
+      "kind": "text",
+      "version": 1
+    }
+  },
+  "variants": {
+    "ud-q4-k-xl": {
+      "services": {
+        "chat": {
+          "programs": [
+            "source"
+          ],
+          "config": {
+            "inkling.dense_type": 0
+          },
+          "parameters": {
+            "model": {
+              "files": [
+                {
+                  "path": "parameter/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                  "format": "gguf",
+                  "origin": "@checkpoint/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file"
+                }
+              ]
+            }
+          },
+          "tokenizers": {
+            "text": {
+              "path": "tokenizer.json",
+              "origin": "@document/tokenizer.json"
+            }
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "chat-r9700": {
+      "service": "chat",
+      "variant": "ud-q4-k-xl",
+      "programs": "source",
+      "execution": {
+        "rows": 4,
+        "context_capacity": 294912,
+        "prefill_capacity": 2048,
+        "checkpoint_capacity": 4,
+        "max_tokens": 65536,
+        "session_cache_capacity": 0,
+        "prefix_cache_capacity": 16
+      },
+      "memory": {
+        "weights_bytes": 17617780736,
+        "transient_bytes": 15400000000,
+        "workload": "4 rows, 294912 context, 2048 prefill tokens, 4 checkpoints, 16 prefix cache endpoints (0.171 GB each), max_tokens 65536 (the default of a request, not a cap; prompt tokens plus max_tokens must fit the context); measured memory in use after load: weights + 2.95 GB (Q4, prefill 2048) or 2.5 GB (Q8, prefill 512) + 32768 bytes per context position + the endpoints; transient_bytes is the measured memory in use minus the weights, rounded up, and loom-serve does not enforce it (docs/OPT_FIT.md)"
+      }
+    }
+  }
+}
