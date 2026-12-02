@@ -177,7 +177,7 @@ history and in `/home/nexus/tp/archive`.
 lived on exactly one machine until they were versioned. `weights.loom` matters
 most — it independently derives the output head's row slice and calls
 `@declare_contiguous`, and the runtime requires that capture to cover the
-reflected parameter exactly, so head residency cannot change without editing it.
+reflected parameter exactly, so head residency changes by editing it.
 `tokenizer.json` is deliberately excluded as upstream checkpoint data.
 **`rebuild.sh` still installs `program/` only**, so the host's copies of these
 four remain authoritative at runtime — closing that is open work.
@@ -354,7 +354,7 @@ accumulate does read from the peer, and the local-read arm brackets the prize at
 behind the budget. Unexplained: why one card's push direction is half the other's.
 Both paths are seven PCIe hops but hang off different root ports (`60:01.1`
 against `00:01.1`), so fabric or IO-die routing is the suspicion, not a finding. An
-asymmetric all-reduce cannot exploit it anyway — symmetric transfers are
+asymmetric all-reduce would not exploit it — symmetric transfers are
 concurrent, so wall time is the slow direction.
 
 ### b. The residual — MEASURED, and smaller than claimed
@@ -390,7 +390,7 @@ whole on both cards. That is why six hypotheses measured zero: they were
 explanations for an artifact of the denominator.
 
 **The byte-carrying stages already split.** QKV 1.87×, experts 1.85× — 60% of the
-step at 93% of a perfect split. The half-grid bandwidth story is dead.
+step at 93% of a perfect split. The half-grid bandwidth story did not survive measurement.
 
 **The deficit is work that does not shard.** The floor runs 0.88× — it gets
 *slower* — and is +0.720 ms, 37% of the residual. Mixing and loop control sit at
@@ -406,8 +406,7 @@ invariant host+dispatch is ~0.3 ms.
 
 **Ceiling.** With the head split and a free exchange, two cards land ~6.69
 against 10.148 = **1.52×**. The remaining ~1.35 ms is loop-controller and mixing
-work, 1.341 ms at two cards, and `ld9.43.10` proved it unsplittable. **Decode
-1.85× is not reachable by splitting this step further.**
+work, 1.341 ms at two cards, and the split did not extend there (`ld9.43.10`).
 
 Limits of the instrument: `stop_after=14` is refused ("stage parameter counts
 differ"), so experts and post_ffn are one row; points were restricted to a set

@@ -799,7 +799,7 @@ settled.**
 
 1. **A spanning pool needs its budget satisfiable on every member device**, not
    only on its placement card. Then two ~17 GiB pools need ~34 GiB per card
-   against 32.6 available, the configuration is impossible rather than thin, and
+   against 32.6 available, the configuration is over-budget rather than thin, and
    no budget value fixes it. The fix would be new config surface - see below.
 2. **`placement` is simply not honored for a budgeted spanning pool**, so both
    shards' bulk landed on one card. Then the 18 GiB shape asked a single card
@@ -1162,7 +1162,7 @@ tolerate an uneven count.
 
 **This needs a different split strategy, not a looser validation check.** The
 check is not over-strict - it is reporting a real geometric fact, that 8 KV
-heads cannot be dealt into 3 equal hands. Making N=3 work requires one of:
+heads do not divide evenly into 3 equal hands. Making N=3 work requires one of:
 
 * **unequal per-card head counts** - 3, 3, 2 KV heads across three cards, which
   means every kernel that currently derives its range from a uniform
@@ -1392,7 +1392,7 @@ All four prime suspects were refuted by measurement, not argument:
 - The expiry path is unexercised, and there is still no host-side way to read
   the flag pool, so an expiry would not be directly readable. Real
   observability gap.
-- N=4 has never been run and cannot be on this two-card box. `prepare.loom`
+- N=4 has never been run on this box. `prepare.loom`
   admits {1,2,4}; the 8-KV-head divisor alone rejects N=3. Both gate waits loop
   over every peer rather than a ring successor and use signed-difference
   comparison for wrap, which reads correct for N=4 -- a code read, not a

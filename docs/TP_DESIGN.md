@@ -228,7 +228,7 @@ zero across every word.
   about as much as the entire experts-only split, and needs no multi-card
   anything. A separate thread.
 - **Prefill is incorrect at N>1** until stage 10. Decode is valid because
-  gfx1201 uses `gate_up`/`down`, and `down_w64` is dead on this card.
+  gfx1201 uses `gate_up`/`down`, and `down_w64` is not exercised on this card.
 - **Two concurrent spin waiters on one card collapse throughput** by more than
   an order of magnitude and go bimodal (`device.h:213-218`), so the two
   per-visit reduce points must serialize in one chain.
@@ -407,7 +407,7 @@ workgroups, costing occupancy. N=4 is worse still -- 5/5/4/4 blocks means
 1. **Prefill is incorrect at N>1.** `gate_up_wmma`, `down_wmma` and `down_w64`
    are unsplit. Decode is valid because it uses `gate_up`/`down`, and on
    gfx1201/GFX12 the `@inkling_rdna3` `down_wave=64` template does not apply so
-   `down_w64` is dead on this card -- which is why the decode numbers stand.
+   `down_w64` is not exercised on this card -- which is why the decode numbers stand.
 2. **No exchange point in `layer.loom`.** The `y += peer` accumulate does not
    exist, and `dispatch/model.loom:91-128` is still one `command.serial`.
 
