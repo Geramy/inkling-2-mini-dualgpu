@@ -2,7 +2,7 @@
 // word 0 = record count, words 4.. = records of `stride` words {expert, live routes, route ids}, stride = max(tile, 32) + 2. Records hold at most `tile` routes.
 // One workgroup of 128 workitems, one per expert. The order of the routes inside an expert is arbitrary; it does not change any result.
 
-func.decl @inkling_experts_records(%n: index) -> (index)
+func.decl pure @inkling_experts_records(%n: index) -> (index)
 
 func.def public inline @inkling_experts_route_groups(%n: index, %live_tokens: index, %tile: index, %ids: buffer, %tasks: buffer) {
   %c0 = index.constant 0 : index

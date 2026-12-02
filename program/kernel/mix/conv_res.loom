@@ -170,26 +170,11 @@ kernel.def export("inkling_conv_res") @inkling_conv_res(%cap: index) {
   %origin = index.constant 0 : offset
   %one_byte = index.constant 1 : offset
   %inv_sqrt5 = scalar.constant 0.4472135954999579 : f32
-  %token = kernel.workgroup.id<x> : index
-  %group = kernel.workgroup.id<y> : index
-  %tid = kernel.workitem.id<x> : index
-  %c = index.madd %group, %c256, %tid : index
-  %header = buffer.view %spans[%origin] : buffer -> view<4xi32>
-  %live_word = view.load %header[1] : view<4xi32> -> i32
-  %live = index.cast %live_word : i32 to index
-  %active = index.cmp ult, %token, %live : index
+  %token, %c, %active = func.call @inkling_conv_res_span_coords(%c256, %spans, %origin) : (index, buffer, offset) -> (index, index, i1)
   scf.if %active {
     %first, %read = func.call @inkling_conv_find(%spans, %token) : (buffer, index) -> (index, offset)
     %i = index.sub %token, %first : index
-    %visit_bytes = index.scale %visit, %one_byte : index, offset -> offset
-    %state_base = index.add %read, %visit_bytes : offset
-    %w_view = buffer.view %conv_w[%origin] : buffer -> view<9216xf32>
-    %wi = index.mul %c, %c4 : index
-    %w4 = vector.load %w_view[%wi] : view<9216xf32> -> vector<4xf32>
-    %w0 = vector.extract %w4[0] : vector<4xf32> -> f32
-    %w1 = vector.extract %w4[1] : vector<4xf32> -> f32
-    %w2 = vector.extract %w4[2] : vector<4xf32> -> f32
-    %w3 = vector.extract %w4[3] : vector<4xf32> -> f32
+    %state_base, %w0, %w1, %w2, %w3 = func.call @inkling_conv_res_load_state_weights(%visit, %one_byte, %read, %conv_w, %origin, %c, %c4) : (index, offset, offset, buffer, offset, index, index) -> (offset, f32, f32, f32, f32)
     %i1 = index.add %i, %c1 : index
     %i2 = index.add %i, %c2 : index
     %i3 = index.add %i, %c3 : index
@@ -261,25 +246,10 @@ kernel.def export("inkling_conv_res_combine") @inkling_conv_res_combine(%cap: in
   %one_byte = index.constant 1 : offset
   %inv_sqrt5 = scalar.constant 0.4472135954999579 : f32
   %zero = scalar.constant 0.0 : f32
-  %token = kernel.workgroup.id<x> : index
-  %group = kernel.workgroup.id<y> : index
-  %tid = kernel.workitem.id<x> : index
-  %c = index.madd %group, %c256, %tid : index
-  %header = buffer.view %spans[%origin] : buffer -> view<4xi32>
-  %live_word = view.load %header[1] : view<4xi32> -> i32
-  %live = index.cast %live_word : i32 to index
-  %active = index.cmp ult, %token, %live : index
+  %token, %c, %active = func.call @inkling_conv_res_span_coords(%c256, %spans, %origin) : (index, buffer, offset) -> (index, index, i1)
   scf.if %active {
     %first, %read = func.call @inkling_conv_find(%spans, %token) : (buffer, index) -> (index, offset)
-    %visit_bytes = index.scale %visit, %one_byte : index, offset -> offset
-    %state_base = index.add %read, %visit_bytes : offset
-    %w_view = buffer.view %conv_w[%origin] : buffer -> view<9216xf32>
-    %wi = index.mul %c, %c4 : index
-    %w4 = vector.load %w_view[%wi] : view<9216xf32> -> vector<4xf32>
-    %w0 = vector.extract %w4[0] : vector<4xf32> -> f32
-    %w1 = vector.extract %w4[1] : vector<4xf32> -> f32
-    %w2 = vector.extract %w4[2] : vector<4xf32> -> f32
-    %w3 = vector.extract %w4[3] : vector<4xf32> -> f32
+    %state_base, %w0, %w1, %w2, %w3 = func.call @inkling_conv_res_load_state_weights(%visit, %one_byte, %read, %conv_w, %origin, %c, %c4) : (index, offset, offset, buffer, offset, index, index) -> (offset, f32, f32, f32, f32)
     %x0 = func.call @inkling_conv_tap(%state, %y, %state_base, %site, %first, %c0, %c) : (buffer, buffer, offset, index, index, index, index) -> (f32)
     %x1 = func.call @inkling_conv_tap(%state, %y, %state_base, %site, %first, %c1, %c) : (buffer, buffer, offset, index, index, index, index) -> (f32)
     %x2 = func.call @inkling_conv_tap(%state, %y, %state_base, %site, %first, %c2, %c) : (buffer, buffer, offset, index, index, index, index) -> (f32)
@@ -313,4 +283,33 @@ kernel.def export("inkling_conv_res_combine") @inkling_conv_res_combine(%cap: in
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (9 ops each).
+func.def inline @inkling_conv_res_load_state_weights(%visit: index, %one_byte: offset, %read: offset, %conv_w: buffer, %origin: offset, %c: index, %c4: index) -> (offset, f32, f32, f32, f32) {
+  %visit_bytes = index.scale %visit, %one_byte : index, offset -> offset
+  %state_base = index.add %read, %visit_bytes : offset
+  %w_view = buffer.view %conv_w[%origin] : buffer -> view<9216xf32>
+  %wi = index.mul %c, %c4 : index
+  %w4 = vector.load %w_view[%wi] : view<9216xf32> -> vector<4xf32>
+  %w0 = vector.extract %w4[0] : vector<4xf32> -> f32
+  %w1 = vector.extract %w4[1] : vector<4xf32> -> f32
+  %w2 = vector.extract %w4[2] : vector<4xf32> -> f32
+  %w3 = vector.extract %w4[3] : vector<4xf32> -> f32
+  func.return %state_base, %w0, %w1, %w2, %w3 : offset, f32, f32, f32, f32
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_conv_res_span_coords(%c256: index, %spans: buffer, %origin: offset) -> (index, index, i1) {
+  %token = kernel.workgroup.id<x> : index
+  %group = kernel.workgroup.id<y> : index
+  %tid = kernel.workitem.id<x> : index
+  %c = index.madd %group, %c256, %tid : index
+  %header = buffer.view %spans[%origin] : buffer -> view<4xi32>
+  %live_word = view.load %header[1] : view<4xi32> -> i32
+  %live = index.cast %live_word : i32 to index
+  %active = index.cmp ult, %token, %live : index
+  func.return %token, %c, %active : index, index, i1
 }

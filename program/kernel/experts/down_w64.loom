@@ -2,7 +2,7 @@ target.decl @inkling_wave64
 
 // Wave64 version of down.loom. One 8-lane group for each output row, 8 rows for each wave, 2 waves for each workgroup. The results are bit-identical to down.loom.
 
-func.decl @inkling_experts_records(%n: index) -> (index)
+func.decl pure @inkling_experts_records(%n: index) -> (index)
 func.decl @inkling_experts_row_bytes(%wtype: index, %units: index) -> (offset)
 func.decl @inkling_experts_unit_load(%wtype: index, %w: buffer, %row: offset, %units: index, %unit: index) -> (vector<16xf16>, f32)
 func.decl @inkling_unit_dot(%codes: vector<16xf16>, %x: vector<16xf16>, %scale: f32) -> (f32)

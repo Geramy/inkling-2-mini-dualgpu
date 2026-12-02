@@ -218,14 +218,7 @@ func.def public pure inline @inkling_dense_group_plan(%conv_on: index, %per_unit
   %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%total, %k, %per_unit) : (index, index, index) -> (index, index, index, index)
   %seg = index.mul %n_pass, %rows_par : index
   %segm1 = index.sub %seg, %c1 : index
-  %c4 = index.constant 4 : index
-  %c16 = index.constant 16 : index
-  %c128 = index.constant 128 : index
-  %r3072 = index.mul %q_heads, %c128 : index
-  %r384 = index.mul %q_heads, %c16 : index
-  %r1024 = index.mul %kv_heads, %c128 : index
-  %r24 = index.mul %q_heads, %c1 : index
-  %r32 = index.mul %kv_heads, %c4 : index
+  %c4, %c16, %c128, %r3072, %r384, %r1024, %r24, %r32 = func.call pure @inkling_gemv_head_extents(%q_heads, %kv_heads, %c1) : (index, index, index) -> (index, index, index, index, index, index, index, index)
   %t3072 = index.add %r3072, %segm1 : index
   %t384 = index.add %r384, %segm1 : index
   %t1024 = index.add %r1024, %segm1 : index
@@ -265,14 +258,7 @@ kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
   %kv_heads = config.get @inkling.kv_heads_count : index
   %kv_first = config.get @inkling.kv_heads_first : index
   %c1u = index.constant 1 : index
-  %c4 = index.constant 4 : index
-  %c16 = index.constant 16 : index
-  %c128 = index.constant 128 : index
-  %r3072 = index.mul %q_heads, %c128 : index
-  %r384 = index.mul %q_heads, %c16 : index
-  %r1024 = index.mul %kv_heads, %c128 : index
-  %r24 = index.mul %q_heads, %c1u : index
-  %r32 = index.mul %kv_heads, %c4 : index
+  %c4, %c16, %c128, %r3072, %r384, %r1024, %r24, %r32 = func.call pure @inkling_gemv_head_extents(%q_heads, %kv_heads, %c1u) : (index, index, index) -> (index, index, index, index, index, index, index, index)
   // Destination strides stay the full group widths: the activation buffers are
   // shared full-width rows and this card writes only its own lanes of them.
   // Passing the row count here instead would be silent corruption rather than a
@@ -395,4 +381,19 @@ kernel.def @inkling_gemv_f32(%n_rows: index, %k_size: index, %per_unit: index) {
   %wtype = index.constant 0 : index
   func.call @inkling_dense_gemv_xs(%wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def pure inline @inkling_gemv_head_extents(%q_heads: index, %kv_heads: index, %c1: index) -> (index, index, index, index, index, index, index, index) {
+  %c4 = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %c128 = index.constant 128 : index
+  %r3072 = index.mul %q_heads, %c128 : index
+  %r384 = index.mul %q_heads, %c16 : index
+  %r1024 = index.mul %kv_heads, %c128 : index
+  %r24 = index.mul %q_heads, %c1 : index
+  %r32 = index.mul %kv_heads, %c4 : index
+  func.return %c4, %c16, %c128, %r3072, %r384, %r1024, %r24, %r32 : index, index, index, index, index, index, index, index
 }

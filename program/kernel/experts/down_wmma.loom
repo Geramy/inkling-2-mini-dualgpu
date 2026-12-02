@@ -1,7 +1,7 @@
 // down with matrix operations (prefill). Same arguments and result as inkling_experts_down. Needs routes records of 64 (tile = 64, stride 66).
 // Workgroup: 4 waves, 128 output rows times 64 routes. K runs in 18 blocks of 64 staged through workgroup memory.
 
-func.decl @inkling_experts_records_tile(%n: index, %tile: index) -> (index)
+func.decl pure @inkling_experts_records_tile(%n: index, %tile: index) -> (index)
 func.decl @inkling_experts_row_bytes(%wtype: index, %units: index) -> (offset)
 func.decl @inkling_experts_stage_w(%wtype: index, %w: buffer, %row_byte: offset, %row_units: index, %kb: index, %w_stage: buffer, %stage_row: index)
 func.decl @inkling_experts_stage_x(%src: buffer, %rows: index, %cols: index, %src_row: index, %kb: index, %part: index, %x_stage: buffer, %stage_row: index)

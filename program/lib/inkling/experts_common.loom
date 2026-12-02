@@ -93,17 +93,7 @@ func.def public inline @inkling_experts_unit_load(%wtype: index, %w: buffer, %ro
     %block = index.div %unit, %c4 : index
     %sub = index.rem %unit, %c4 : index
     %c9 = index.constant 9 : index
-    %words = index.mul %units, %c9 : index
-    %nwords = index.div %words, %c4 : index
-    %view = buffer.view %w[%row] : buffer -> view<[%nwords]xi32>
-    %w9 = index.mul %block, %c9 : index
-    %sub2 = index.mul %sub, %c2 : index
-    %q0 = index.add %w9, %sub2 : index
-    %i0 = index.add %q0, %c1 : index
-    %i1 = index.add %q0, %c2 : index
-    %scales = view.load %view[%w9] : view<[%nwords]xi32> -> i32
-    %v0 = view.load %view[%i0] : view<[%nwords]xi32> -> i32
-    %v1 = view.load %view[%i1] : view<[%nwords]xi32> -> i32
+    %scales, %v0, %v1 = func.call @inkling_experts_block_words(%units, %c9, %c4, %w, %row, %block, %sub, %c2, %c1) : (index, index, index, buffer, offset, index, index, index, index) -> (i32, i32, i32)
     %raw = func.call @inkling_nvfp4_scale(%scales, %sub) : (i32, index) -> (f32)
     %k14 = scalar.constant 16384.0 : f32
     %scale = scalar.mulf %raw, %k14 : f32
@@ -206,17 +196,7 @@ func.def public inline @inkling_nvfp4_unit_raw(%w: buffer, %row: offset, %units:
   %c9 = index.constant 9 : index
   %block = index.div %unit, %c4 : index
   %sub = index.rem %unit, %c4 : index
-  %words = index.mul %units, %c9 : index
-  %nwords = index.div %words, %c4 : index
-  %view = buffer.view %w[%row] : buffer -> view<[%nwords]xi32>
-  %w9 = index.mul %block, %c9 : index
-  %sub2 = index.mul %sub, %c2 : index
-  %q0 = index.add %w9, %sub2 : index
-  %i0 = index.add %q0, %c1 : index
-  %i1 = index.add %q0, %c2 : index
-  %scales = view.load %view[%w9] : view<[%nwords]xi32> -> i32
-  %v0 = view.load %view[%i0] : view<[%nwords]xi32> -> i32
-  %v1 = view.load %view[%i1] : view<[%nwords]xi32> -> i32
+  %scales, %v0, %v1 = func.call @inkling_experts_block_words(%units, %c9, %c4, %w, %row, %block, %sub, %c2, %c1) : (index, index, index, buffer, offset, index, index, index, index) -> (i32, i32, i32)
   func.return %scales, %v0, %v1 : i32, i32, i32
 }
 
@@ -274,4 +254,22 @@ func.def public inline @inkling_nvfp4_codes_fast(%w0: i32, %w1: i32) -> (vector<
   %words = vector.from_elements %a0, %a1, %a2, %a3, %b0, %b1, %b2, %b3 : vector<8xi32>
   %codes = vector.bitcast %words : vector<8xi32> to vector<16xf16>
   func.return %codes : vector<16xf16>
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (11 ops each).
+func.def inline @inkling_experts_block_words(%units: index, %c9: index, %c4: index, %w: buffer, %row: offset, %block: index, %sub: index, %c2: index, %c1: index) -> (i32, i32, i32) {
+  %words = index.mul %units, %c9 : index
+  %nwords = index.div %words, %c4 : index
+  %view = buffer.view %w[%row] : buffer -> view<[%nwords]xi32>
+  %w9 = index.mul %block, %c9 : index
+  %sub2 = index.mul %sub, %c2 : index
+  %q0 = index.add %w9, %sub2 : index
+  %i0 = index.add %q0, %c1 : index
+  %i1 = index.add %q0, %c2 : index
+  %scales = view.load %view[%w9] : view<[%nwords]xi32> -> i32
+  %v0 = view.load %view[%i0] : view<[%nwords]xi32> -> i32
+  %v1 = view.load %view[%i1] : view<[%nwords]xi32> -> i32
+  func.return %scales, %v0, %v1 : i32, i32, i32
 }

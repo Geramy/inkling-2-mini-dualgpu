@@ -61,14 +61,7 @@ func.def public inline @inkling_dense_gemv_split_body(%is_bf16: i1, %n_rows_in: 
   %n_rows = index.assume %n_rows_in [range(%n_rows_in, 1, 2147483647)] : index
   %n_tile = config.get @inkling.dense.gemv.cols : index
   %waves = config.get @inkling.dense.split.waves : index
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c3 = index.constant 3 : index
-  %c4 = index.constant 4 : index
-  %c5 = index.constant 5 : index
-  %c6 = index.constant 6 : index
-  %c7 = index.constant 7 : index
+  %c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7 = func.call @inkling_gemv_split_index_constants() : () -> (index, index, index, index, index, index, index, index)
   %b0 = index.constant 0 : offset
   %stage_bytes = index.constant 512 : offset
   %zero = scalar.constant 0.0 : f32
@@ -94,48 +87,12 @@ func.def public inline @inkling_dense_gemv_split_body(%is_bf16: i1, %n_rows_in: 
   %row_bytes = index.shli %row_elems, %unit_shift : index
   %row_bytes_o = index.cast %row_bytes : index to offset
   %w_row_origin = index.add %w_origin, %row_bytes_o : offset
-  %xo0 = func.call @inkling_dense_col_origin(%x_origin, %c0, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo1 = func.call @inkling_dense_col_origin(%x_origin, %c1, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo2 = func.call @inkling_dense_col_origin(%x_origin, %c2, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo3 = func.call @inkling_dense_col_origin(%x_origin, %c3, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo4 = func.call @inkling_dense_col_origin(%x_origin, %c4, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo5 = func.call @inkling_dense_col_origin(%x_origin, %c5, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo6 = func.call @inkling_dense_col_origin(%x_origin, %c6, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %xo7 = func.call @inkling_dense_col_origin(%x_origin, %c7, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-  %use0 = index.cmp ult, %c0, %n_tile : index
-  %use1 = index.cmp ult, %c1, %n_tile : index
-  %use2 = index.cmp ult, %c2, %n_tile : index
-  %use3 = index.cmp ult, %c3, %n_tile : index
-  %use4 = index.cmp ult, %c4, %n_tile : index
-  %use5 = index.cmp ult, %c5, %n_tile : index
-  %use6 = index.cmp ult, %c6, %n_tile : index
-  %use7 = index.cmp ult, %c7, %n_tile : index
+  %xo0, %xo1, %xo2, %xo3, %xo4, %xo5, %xo6, %xo7, %use0, %use1, %use2, %use3, %use4, %use5, %use6, %use7 = func.call @inkling_gemv_split_col_origins(%x_origin, %c0, %last_live, %x_stride, %c1, %c2, %c3, %c4, %c5, %c6, %c7, %n_tile) : (offset, index, index, index, index, index, index, index, index, index, index, index) -> (offset, offset, offset, offset, offset, offset, offset, offset, i1, i1, i1, i1, i1, i1, i1, i1)
   %lane_e = index.mul %lane, %c4 : index
   %wave_span = index.mul %size, %c4 : index
   %first = index.mul %wave, %wave_span : index
   %e0 = index.add %first, %lane_e : index
-  %step = index.mul %waves, %wave_span : index
-  %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7 = scf.for %e_raw = [%e0 to %k_size step %step](%s0 = %zero4 : vector<4xf32>, %s1 = %zero4 : vector<4xf32>, %s2 = %zero4 : vector<4xf32>, %s3 = %zero4 : vector<4xf32>, %s4 = %zero4 : vector<4xf32>, %s5 = %zero4 : vector<4xf32>, %s6 = %zero4 : vector<4xf32>, %s7 = %zero4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
-    %e = index.assume %e_raw [range(%e_raw, 0, 2147483640)] : index
-    %last = index.add %e, %c3 : index
-    %fits = index.cmp ult, %last, %k_size : index
-    %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 = scf.if %fits -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
-      %w = func.call @inkling_dense_split_w4(%weight_noalias, %w_row_origin, %k_size, %e, %is_bf16) : (buffer, offset, index, index, i1) -> (vector<4xf32>)
-      %n0 = func.call @inkling_dense_split_acc(%s0, %use0, %input_noalias, %xo0, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n1 = func.call @inkling_dense_split_acc(%s1, %use1, %input_noalias, %xo1, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n2 = func.call @inkling_dense_split_acc(%s2, %use2, %input_noalias, %xo2, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n3 = func.call @inkling_dense_split_acc(%s3, %use3, %input_noalias, %xo3, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n4 = func.call @inkling_dense_split_acc(%s4, %use4, %input_noalias, %xo4, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n5 = func.call @inkling_dense_split_acc(%s5, %use5, %input_noalias, %xo5, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n6 = func.call @inkling_dense_split_acc(%s6, %use6, %input_noalias, %xo6, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      %n7 = func.call @inkling_dense_split_acc(%s7, %use7, %input_noalias, %xo7, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-      scf.yield %n0, %n1, %n2, %n3, %n4, %n5, %n6, %n7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-    } else {
-      scf.yield %s0, %s1, %s2, %s3, %s4, %s5, %s6, %s7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-    }
-    scf.yield %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-  }
-  %is_lane0 = index.cmp eq, %lane, %c0 : index
+  %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %is_lane0 = func.call @inkling_gemv_split_accumulate(%waves, %wave_span, %e0, %k_size, %zero4, %c3, %weight_noalias, %w_row_origin, %is_bf16, %use0, %input_noalias, %xo0, %use1, %xo1, %use2, %xo2, %use3, %xo3, %use4, %xo4, %use5, %xo5, %use6, %xo6, %use7, %xo7, %lane, %c0) : (index, index, index, index, vector<4xf32>, index, buffer, offset, i1, i1, buffer, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, i1)
   func.call @inkling_dense_split_publish(%a0, %use0, %stage, %wave, %c0, %is_lane0) : (vector<4xf32>, i1, buffer, index, index, i1)
   func.call @inkling_dense_split_publish(%a1, %use1, %stage, %wave, %c1, %is_lane0) : (vector<4xf32>, i1, buffer, index, index, i1)
   func.call @inkling_dense_split_publish(%a2, %use2, %stage, %wave, %c2, %is_lane0) : (vector<4xf32>, i1, buffer, index, index, i1)
@@ -209,14 +166,7 @@ func.def public inline @inkling_dense_gemv_rows_body(%is_bf16: i1, %n_rows_in: i
   %k_size = index.assume %k_size_in [range(%k_size_in, 4, 16384), multiple_of(%k_size_in, 4)] : index
   %n_rows = index.assume %n_rows_in [range(%n_rows_in, 1, 2147483647)] : index
   %n_tile = config.get @inkling.dense.gemv.cols : index
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c3 = index.constant 3 : index
-  %c4 = index.constant 4 : index
-  %c5 = index.constant 5 : index
-  %c6 = index.constant 6 : index
-  %c7 = index.constant 7 : index
+  %c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7 = func.call @inkling_gemv_split_index_constants() : () -> (index, index, index, index, index, index, index, index)
   %zero4 = vector.splatf 0.0 : vector<4xf32>
   %wg = kernel.workgroup.id<x> : index
   %wave0 = kernel.subgroup.id : index
@@ -242,45 +192,9 @@ func.def public inline @inkling_dense_gemv_rows_body(%is_bf16: i1, %n_rows_in: i
     %row_bytes = index.shli %row_elems, %unit_shift : index
     %row_bytes_o = index.cast %row_bytes : index to offset
     %w_row_origin = index.add %w_origin, %row_bytes_o : offset
-    %xo0 = func.call @inkling_dense_col_origin(%x_origin, %c0, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo1 = func.call @inkling_dense_col_origin(%x_origin, %c1, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo2 = func.call @inkling_dense_col_origin(%x_origin, %c2, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo3 = func.call @inkling_dense_col_origin(%x_origin, %c3, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo4 = func.call @inkling_dense_col_origin(%x_origin, %c4, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo5 = func.call @inkling_dense_col_origin(%x_origin, %c5, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo6 = func.call @inkling_dense_col_origin(%x_origin, %c6, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %xo7 = func.call @inkling_dense_col_origin(%x_origin, %c7, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
-    %use0 = index.cmp ult, %c0, %n_tile : index
-    %use1 = index.cmp ult, %c1, %n_tile : index
-    %use2 = index.cmp ult, %c2, %n_tile : index
-    %use3 = index.cmp ult, %c3, %n_tile : index
-    %use4 = index.cmp ult, %c4, %n_tile : index
-    %use5 = index.cmp ult, %c5, %n_tile : index
-    %use6 = index.cmp ult, %c6, %n_tile : index
-    %use7 = index.cmp ult, %c7, %n_tile : index
+    %xo0, %xo1, %xo2, %xo3, %xo4, %xo5, %xo6, %xo7, %use0, %use1, %use2, %use3, %use4, %use5, %use6, %use7 = func.call @inkling_gemv_split_col_origins(%x_origin, %c0, %last_live, %x_stride, %c1, %c2, %c3, %c4, %c5, %c6, %c7, %n_tile) : (offset, index, index, index, index, index, index, index, index, index, index, index) -> (offset, offset, offset, offset, offset, offset, offset, offset, i1, i1, i1, i1, i1, i1, i1, i1)
     %e0 = index.mul %lane, %c4 : index
-    %step = index.mul %size, %c4 : index
-    %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7 = scf.for %e_raw = [%e0 to %k_size step %step](%s0 = %zero4 : vector<4xf32>, %s1 = %zero4 : vector<4xf32>, %s2 = %zero4 : vector<4xf32>, %s3 = %zero4 : vector<4xf32>, %s4 = %zero4 : vector<4xf32>, %s5 = %zero4 : vector<4xf32>, %s6 = %zero4 : vector<4xf32>, %s7 = %zero4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
-      %e = index.assume %e_raw [range(%e_raw, 0, 2147483640)] : index
-      %last = index.add %e, %c3 : index
-      %fits = index.cmp ult, %last, %k_size : index
-      %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 = scf.if %fits -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
-        %w = func.call @inkling_dense_split_w4(%weight_noalias, %w_row_origin, %k_size, %e, %is_bf16) : (buffer, offset, index, index, i1) -> (vector<4xf32>)
-        %n0 = func.call @inkling_dense_split_acc(%s0, %use0, %input_noalias, %xo0, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n1 = func.call @inkling_dense_split_acc(%s1, %use1, %input_noalias, %xo1, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n2 = func.call @inkling_dense_split_acc(%s2, %use2, %input_noalias, %xo2, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n3 = func.call @inkling_dense_split_acc(%s3, %use3, %input_noalias, %xo3, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n4 = func.call @inkling_dense_split_acc(%s4, %use4, %input_noalias, %xo4, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n5 = func.call @inkling_dense_split_acc(%s5, %use5, %input_noalias, %xo5, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n6 = func.call @inkling_dense_split_acc(%s6, %use6, %input_noalias, %xo6, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        %n7 = func.call @inkling_dense_split_acc(%s7, %use7, %input_noalias, %xo7, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
-        scf.yield %n0, %n1, %n2, %n3, %n4, %n5, %n6, %n7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-      } else {
-        scf.yield %s0, %s1, %s2, %s3, %s4, %s5, %s6, %s7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-      }
-      scf.yield %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
-    }
-    %is_lane0 = index.cmp eq, %lane, %c0 : index
+    %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %is_lane0 = func.call @inkling_gemv_split_accumulate(%size, %c4, %e0, %k_size, %zero4, %c3, %weight_noalias, %w_row_origin, %is_bf16, %use0, %input_noalias, %xo0, %use1, %xo1, %use2, %xo2, %use3, %xo3, %use4, %xo4, %use5, %xo5, %use6, %xo6, %use7, %xo7, %lane, %c0) : (index, index, index, index, vector<4xf32>, index, buffer, offset, i1, i1, buffer, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, i1, offset, index, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, i1)
     func.call @inkling_dense_rows_finish(%a0, %c0, %live, %last_live, %is_lane0, %dst_noalias, %d_origin, %d_stride, %n_rows, %row, %act, %cap) : (vector<4xf32>, index, index, index, i1, buffer, offset, index, index, index, index, f32)
     func.call @inkling_dense_rows_finish(%a1, %c1, %live, %last_live, %is_lane0, %dst_noalias, %d_origin, %d_stride, %n_rows, %row, %act, %cap) : (vector<4xf32>, index, index, index, i1, buffer, offset, index, index, index, index, f32)
     func.call @inkling_dense_rows_finish(%a2, %c2, %live, %last_live, %is_lane0, %dst_noalias, %d_origin, %d_stride, %n_rows, %row, %act, %cap) : (vector<4xf32>, index, index, index, i1, buffer, offset, index, index, index, index, f32)
@@ -323,4 +237,67 @@ kernel.def @inkling_gemv_rows_f32(%n_rows: index) {
   %is_bf16 = scalar.constant false : i1
   func.call @inkling_dense_gemv_rows_body(%is_bf16, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (i1, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (19 ops each).
+func.def inline @inkling_gemv_split_accumulate(%waves: index, %wave_span: index, %e0: index, %k_size: index, %zero4: vector<4xf32>, %c3: index, %weight_noalias: buffer, %w_row_origin: offset, %is_bf16: i1, %use0: i1, %input_noalias: buffer, %xo0: offset, %use1: i1, %xo1: offset, %use2: i1, %xo2: offset, %use3: i1, %xo3: offset, %use4: i1, %xo4: offset, %use5: i1, %xo5: offset, %use6: i1, %xo6: offset, %use7: i1, %xo7: offset, %lane: index, %c0: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, i1) {
+  %step = index.mul %waves, %wave_span : index
+  %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7 = scf.for %e_raw = [%e0 to %k_size step %step](%s0 = %zero4 : vector<4xf32>, %s1 = %zero4 : vector<4xf32>, %s2 = %zero4 : vector<4xf32>, %s3 = %zero4 : vector<4xf32>, %s4 = %zero4 : vector<4xf32>, %s5 = %zero4 : vector<4xf32>, %s6 = %zero4 : vector<4xf32>, %s7 = %zero4 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+    %e = index.assume %e_raw [range(%e_raw, 0, 2147483640)] : index
+    %last = index.add %e, %c3 : index
+    %fits = index.cmp ult, %last, %k_size : index
+    %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 = scf.if %fits -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+      %w = func.call @inkling_dense_split_w4(%weight_noalias, %w_row_origin, %k_size, %e, %is_bf16) : (buffer, offset, index, index, i1) -> (vector<4xf32>)
+      %n0 = func.call @inkling_dense_split_acc(%s0, %use0, %input_noalias, %xo0, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n1 = func.call @inkling_dense_split_acc(%s1, %use1, %input_noalias, %xo1, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n2 = func.call @inkling_dense_split_acc(%s2, %use2, %input_noalias, %xo2, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n3 = func.call @inkling_dense_split_acc(%s3, %use3, %input_noalias, %xo3, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n4 = func.call @inkling_dense_split_acc(%s4, %use4, %input_noalias, %xo4, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n5 = func.call @inkling_dense_split_acc(%s5, %use5, %input_noalias, %xo5, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n6 = func.call @inkling_dense_split_acc(%s6, %use6, %input_noalias, %xo6, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      %n7 = func.call @inkling_dense_split_acc(%s7, %use7, %input_noalias, %xo7, %k_size, %e, %w) : (vector<4xf32>, i1, buffer, offset, index, index, vector<4xf32>) -> (vector<4xf32>)
+      scf.yield %n0, %n1, %n2, %n3, %n4, %n5, %n6, %n7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+    } else {
+      scf.yield %s0, %s1, %s2, %s3, %s4, %s5, %s6, %s7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+    }
+    scf.yield %r0, %r1, %r2, %r3, %r4, %r5, %r6, %r7 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>
+  }
+  %is_lane0 = index.cmp eq, %lane, %c0 : index
+  func.return %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %is_lane0 : vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, i1
+}
+
+// Motif extracted by loom-reduce from 2 copies (16 ops each).
+func.def inline @inkling_gemv_split_col_origins(%x_origin: offset, %c0: index, %last_live: index, %x_stride: index, %c1: index, %c2: index, %c3: index, %c4: index, %c5: index, %c6: index, %c7: index, %n_tile: index) -> (offset, offset, offset, offset, offset, offset, offset, offset, i1, i1, i1, i1, i1, i1, i1, i1) {
+  %xo0 = func.call @inkling_dense_col_origin(%x_origin, %c0, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo1 = func.call @inkling_dense_col_origin(%x_origin, %c1, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo2 = func.call @inkling_dense_col_origin(%x_origin, %c2, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo3 = func.call @inkling_dense_col_origin(%x_origin, %c3, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo4 = func.call @inkling_dense_col_origin(%x_origin, %c4, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo5 = func.call @inkling_dense_col_origin(%x_origin, %c5, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo6 = func.call @inkling_dense_col_origin(%x_origin, %c6, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %xo7 = func.call @inkling_dense_col_origin(%x_origin, %c7, %last_live, %x_stride) : (offset, index, index, index) -> (offset)
+  %use0 = index.cmp ult, %c0, %n_tile : index
+  %use1 = index.cmp ult, %c1, %n_tile : index
+  %use2 = index.cmp ult, %c2, %n_tile : index
+  %use3 = index.cmp ult, %c3, %n_tile : index
+  %use4 = index.cmp ult, %c4, %n_tile : index
+  %use5 = index.cmp ult, %c5, %n_tile : index
+  %use6 = index.cmp ult, %c6, %n_tile : index
+  %use7 = index.cmp ult, %c7, %n_tile : index
+  func.return %xo0, %xo1, %xo2, %xo3, %xo4, %xo5, %xo6, %xo7, %use0, %use1, %use2, %use3, %use4, %use5, %use6, %use7 : offset, offset, offset, offset, offset, offset, offset, offset, i1, i1, i1, i1, i1, i1, i1, i1
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_gemv_split_index_constants() -> (index, index, index, index, index, index, index, index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
+  func.return %c0, %c1, %c2, %c3, %c4, %c5, %c6, %c7 : index, index, index, index, index, index, index, index
 }

@@ -191,16 +191,7 @@ template.decl @inkling.dense.f32.load8_clamped(%buf: buffer, %span: index, %inde
 // The load has no guard. A guard merge waits for the data immediately.
 // Callers do not store results from a clamped index.
 template.def<@inkling.dense.f32.load8_clamped> device @inkling_dense_f32_load8_clamped(%buf: buffer, %span: index, %index: index) -> (vector<8xf32>) {
-  %c7 = index.constant 7 : index
-  %c8 = index.constant 8 : index
-  %c0_offset = index.constant 0 : offset
-  %span8 = index.assume %span [range(%span, 8, 2147483647)] : index
-  %span_last = index.sub %span8, %c8 : index
-  %limit0 = index.sub %span8, %c7 : index
-  %index_bounded = index.assume %index [range(%index, 0, 2147483646)] : index
-  %clamped0 = index.min %index_bounded, %span_last : index
-  %clamped, %limit = index.assume %clamped0, %limit0 [lt(%clamped0, %limit0)] : index, index
-  %extent = index.add %limit, %c7 : index
+  %c0_offset, %clamped, %extent = func.call @inkling_dense_float_span_tail(%span, %index) : (index, index) -> (offset, index, index)
   %view = buffer.view %buf[%c0_offset] : buffer -> view<[%extent]xf32>
   %values = vector.load %view[%clamped] : view<[%extent]xf32> -> vector<8xf32>
   template.return %values : vector<8xf32>
@@ -214,16 +205,7 @@ template.def<@inkling.dense.weight.load8_f32> device @inkling_dense_f32_load8(%w
 }
 
 template.def<@inkling.dense.weight.load8_f32> device @inkling_dense_bf16_load8(%wtype: index, %buf: buffer, %span: index, %index: index) -> (vector<8xf32>) where [eq(%wtype, 3)] {
-  %c7 = index.constant 7 : index
-  %c8 = index.constant 8 : index
-  %c0_offset = index.constant 0 : offset
-  %span8 = index.assume %span [range(%span, 8, 2147483647)] : index
-  %span_last = index.sub %span8, %c8 : index
-  %limit0 = index.sub %span8, %c7 : index
-  %index_bounded = index.assume %index [range(%index, 0, 2147483646)] : index
-  %clamped0 = index.min %index_bounded, %span_last : index
-  %clamped, %limit = index.assume %clamped0, %limit0 [lt(%clamped0, %limit0)] : index, index
-  %extent = index.add %limit, %c7 : index
+  %c0_offset, %clamped, %extent = func.call @inkling_dense_float_span_tail(%span, %index) : (index, index) -> (offset, index, index)
   %view = buffer.view %buf[%c0_offset] : buffer -> view<[%extent]xbf16>
   %values = vector.load %view[%clamped] : view<[%extent]xbf16> -> vector<8xbf16>
   %wide = vector.extf %values : vector<8xbf16> to vector<8xf32>
@@ -248,4 +230,21 @@ template.def<@inkling.dense.bf16.bits_f32> device @inkling_dense_bf16_bits_f32(%
   %single = vector.bitcast %pair : vector<2xi16> to vector<1xf32>
   %value = vector.extract %single[0] : vector<1xf32> -> f32
   template.return %value : f32
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (10 ops each).
+func.def inline @inkling_dense_float_span_tail(%span: index, %index: index) -> (offset, index, index) {
+  %c7 = index.constant 7 : index
+  %c8 = index.constant 8 : index
+  %c0_offset = index.constant 0 : offset
+  %span8 = index.assume %span [range(%span, 8, 2147483647)] : index
+  %span_last = index.sub %span8, %c8 : index
+  %limit0 = index.sub %span8, %c7 : index
+  %index_bounded = index.assume %index [range(%index, 0, 2147483646)] : index
+  %clamped0 = index.min %index_bounded, %span_last : index
+  %clamped, %limit = index.assume %clamped0, %limit0 [lt(%clamped0, %limit0)] : index, index
+  %extent = index.add %limit, %c7 : index
+  func.return %c0_offset, %clamped, %extent : offset, index, index
 }

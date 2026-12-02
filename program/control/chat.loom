@@ -584,18 +584,7 @@ func.def @chat_tool_spec(%output: buffer, %position: offset, %tools: buffer, %be
   %empty_string = buffer.constant utf8("\"\"") : buffer
   %empty_object = buffer.constant utf8("{}") : buffer
   %function_string = buffer.constant utf8("\"function\"") : buffer
-  %p0 = func.call @chat_put(%output, %position, %open) : (buffer, offset, buffer) -> (offset)
-  %description_is_string = scalar.cmpi eq, %description_type, %string_type : i64
-  %description_nonempty = scalar.cmpi ugt, %description_length, %c0_i64 : i64
-  %description_text = scalar.andi %description_is_string, %description_nonempty : i1
-  %p1 = scf.if %description_text -> (offset) {
-    %end = func.call @chat_put_string(%output, %p0, %tools, %description_begin, %description_length) : (buffer, offset, buffer, i64, i64) -> (offset)
-    scf.yield %end : offset
-  } else {
-    %end = func.call @chat_put(%output, %p0, %empty_string) : (buffer, offset, buffer) -> (offset)
-    scf.yield %end : offset
-  }
-  %p2 = func.call @chat_put(%output, %p1, %name_label) : (buffer, offset, buffer) -> (offset)
+  %p2 = func.call @chat_put_open_and_description(%output, %position, %open, %description_type, %string_type, %description_length, %c0_i64, %tools, %description_begin, %empty_string, %name_label) : (buffer, offset, buffer, i64, i64, i64, i64, buffer, i64, buffer, buffer) -> (offset)
   %p3 = func.call @chat_put_string(%output, %p2, %tools, %name_begin, %name_length) : (buffer, offset, buffer, i64, i64) -> (offset)
   %p4 = func.call @chat_put(%output, %p3, %parameters_label) : (buffer, offset, buffer) -> (offset)
   %has_parameters = scalar.cmpi eq, %parameters_type, %c2_i64 : i64
@@ -606,18 +595,7 @@ func.def @chat_tool_spec(%output: buffer, %position: offset, %tools: buffer, %be
     %end = func.call @chat_put(%output, %p4, %empty_object) : (buffer, offset, buffer) -> (offset)
     scf.yield %end : offset
   }
-  %p6 = func.call @chat_put(%output, %p5, %type_label) : (buffer, offset, buffer) -> (offset)
-  %kind_is_string = scalar.cmpi eq, %kind_type, %string_type : i64
-  %kind_nonempty = scalar.cmpi ugt, %kind_length, %c0_i64 : i64
-  %kind_text = scalar.andi %kind_is_string, %kind_nonempty : i1
-  %p7 = scf.if %kind_text -> (offset) {
-    %end = func.call @chat_put_string(%output, %p6, %tools, %kind_begin, %kind_length) : (buffer, offset, buffer, i64, i64) -> (offset)
-    scf.yield %end : offset
-  } else {
-    %end = func.call @chat_put(%output, %p6, %function_string) : (buffer, offset, buffer) -> (offset)
-    scf.yield %end : offset
-  }
-  %p8 = func.call @chat_put(%output, %p7, %close) : (buffer, offset, buffer) -> (offset)
+  %p8 = func.call @chat_put_open_and_description(%output, %p5, %type_label, %kind_type, %string_type, %kind_length, %c0_i64, %tools, %kind_begin, %function_string, %close) : (buffer, offset, buffer, i64, i64, i64, i64, buffer, i64, buffer, buffer) -> (offset)
   func.return %p8 : offset
 }
 
@@ -753,22 +731,8 @@ func.def @chat_key_class(%key: buffer) -> (i64) {
   %c14 = scalar.constant 14 : i64
   %c15 = scalar.constant 15 : i64
   %c16 = scalar.constant 16 : i64
-  %m1 = func.call @chat_equal(%key, %temperature) : (buffer, buffer) -> (i1)
-  %m2 = func.call @chat_equal(%key, %top_p) : (buffer, buffer) -> (i1)
-  %m3 = func.call @chat_equal(%key, %top_k) : (buffer, buffer) -> (i1)
-  %m4 = func.call @chat_equal(%key, %seed) : (buffer, buffer) -> (i1)
-  %m5 = func.call @chat_equal(%key, %tool_choice) : (buffer, buffer) -> (i1)
-  %m10 = func.call @chat_equal(%key, %n) : (buffer, buffer) -> (i1)
-  %m11 = func.call @chat_equal(%key, %frequency) : (buffer, buffer) -> (i1)
-  %m12 = func.call @chat_equal(%key, %presence) : (buffer, buffer) -> (i1)
-  %m13 = func.call @chat_equal(%key, %repetition) : (buffer, buffer) -> (i1)
-  %m14 = func.call @chat_equal(%key, %min_p) : (buffer, buffer) -> (i1)
-  %m15 = func.call @chat_equal(%key, %logprobs) : (buffer, buffer) -> (i1)
-  %s1 = func.call @chat_equal(%key, %stop) : (buffer, buffer) -> (i1)
-  %s2 = func.call @chat_equal(%key, %top_logprobs) : (buffer, buffer) -> (i1)
-  %s3 = func.call @chat_equal(%key, %logit_bias) : (buffer, buffer) -> (i1)
-  %s4 = func.call @chat_equal(%key, %response_format) : (buffer, buffer) -> (i1)
-  %s5 = func.call @chat_equal(%key, %template_kwargs) : (buffer, buffer) -> (i1)
+  %m1, %m2, %m3, %m4, %m5, %m10, %m11, %m12 = func.call @chat_match_sampling_keys(%key, %temperature, %top_p, %top_k, %seed, %tool_choice, %n, %frequency, %presence) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (i1, i1, i1, i1, i1, i1, i1, i1)
+  %m13, %m14, %m15, %s1, %s2, %s3, %s4, %s5 = func.call @chat_match_sampling_keys(%key, %repetition, %min_p, %logprobs, %stop, %top_logprobs, %logit_bias, %response_format, %template_kwargs) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer) -> (i1, i1, i1, i1, i1, i1, i1, i1)
   %t1 = scalar.ori %s1, %s2 : i1
   %t2 = scalar.ori %s3, %s4 : i1
   %null_only = scalar.ori %t1, %t2 : i1
@@ -1718,4 +1682,36 @@ func.def public @text_prepare_input_v1(%text: buffer, %markers: buffer, %marker_
   %output = scf.select %fits, %tokens, %empty : buffer
   %spans = buffer.alloca<private> align(4) %c0 : buffer
   func.return %output, %count, %spans : buffer, i64, buffer
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (10 ops each).
+func.def inline @chat_put_open_and_description(%output: buffer, %position: offset, %open: buffer, %description_type: i64, %string_type: i64, %description_length: i64, %c0_i64: i64, %tools: buffer, %description_begin: i64, %empty_string: buffer, %name_label: buffer) -> (offset) {
+  %p0 = func.call @chat_put(%output, %position, %open) : (buffer, offset, buffer) -> (offset)
+  %description_is_string = scalar.cmpi eq, %description_type, %string_type : i64
+  %description_nonempty = scalar.cmpi ugt, %description_length, %c0_i64 : i64
+  %description_text = scalar.andi %description_is_string, %description_nonempty : i1
+  %p1 = scf.if %description_text -> (offset) {
+    %end = func.call @chat_put_string(%output, %p0, %tools, %description_begin, %description_length) : (buffer, offset, buffer, i64, i64) -> (offset)
+    scf.yield %end : offset
+  } else {
+    %end = func.call @chat_put(%output, %p0, %empty_string) : (buffer, offset, buffer) -> (offset)
+    scf.yield %end : offset
+  }
+  %p2 = func.call @chat_put(%output, %p1, %name_label) : (buffer, offset, buffer) -> (offset)
+  func.return %p2 : offset
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @chat_match_sampling_keys(%key: buffer, %temperature: buffer, %top_p: buffer, %top_k: buffer, %seed: buffer, %tool_choice: buffer, %n: buffer, %frequency: buffer, %presence: buffer) -> (i1, i1, i1, i1, i1, i1, i1, i1) {
+  %m1 = func.call @chat_equal(%key, %temperature) : (buffer, buffer) -> (i1)
+  %m2 = func.call @chat_equal(%key, %top_p) : (buffer, buffer) -> (i1)
+  %m3 = func.call @chat_equal(%key, %top_k) : (buffer, buffer) -> (i1)
+  %m4 = func.call @chat_equal(%key, %seed) : (buffer, buffer) -> (i1)
+  %m5 = func.call @chat_equal(%key, %tool_choice) : (buffer, buffer) -> (i1)
+  %m10 = func.call @chat_equal(%key, %n) : (buffer, buffer) -> (i1)
+  %m11 = func.call @chat_equal(%key, %frequency) : (buffer, buffer) -> (i1)
+  %m12 = func.call @chat_equal(%key, %presence) : (buffer, buffer) -> (i1)
+  func.return %m1, %m2, %m3, %m4, %m5, %m10, %m11, %m12 : i1, i1, i1, i1, i1, i1, i1, i1
 }

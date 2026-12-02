@@ -84,31 +84,14 @@ kernel.def @inkling_gemm_q8_0(%n_rows: index, %cols_cap: index) {
   %tile_col0 = index.mul %col_tile, %c64 : index
   %active = index.cmp ult, %tile_col0, %live : index
   scf.if %active {
-    %t0 = kernel.workitem.id<x> : index
-    %t = index.assume %t0 [range(%t0, 0, 255)] : index
-    %s0 = kernel.subgroup.id : index
-    %s = index.assume %s0 [range(%s0, 0, 7)] : index
-    %weight_noalias, %input_noalias, %dst_noalias = buffer.assume.noalias %weight, %input, %dst : buffer, buffer, buffer
     %w_stage = buffer.alloca<workgroup> align(16) %w_stage_bytes : buffer
     %x_stage = buffer.alloca<workgroup> align(16) %x_stage_bytes : buffer
-    %w_view = buffer.view %w_stage[%c0_offset] : buffer -> view<128x72xf16>
+    %t, %s, %weight_noalias, %input_noalias, %dst_noalias, %w_view = func.call @inkling_gemm_q8_0_workitem_setup(%weight, %input, %dst, %w_stage_bytes, %x_stage_bytes, %c0_offset, %w_stage) : (buffer, buffer, buffer, offset, offset, offset, buffer) -> (index, index, buffer, buffer, buffer, view<128x72xf16>)
     %x_view = buffer.view %x_stage[%c0_offset] : buffer -> view<64x72xf16>
     %last_live = index.sub %live, %c1 : index
     %blocks = index.div %k_size, %c32 : index
     %row_units = index.mul %blocks, %c17 : index
-    %w_origin_bytes = index.cast %w_origin : offset to index
-    %w_origin_halves = index.div %w_origin_bytes, %c2 : index
-    %weight_halves = index.mul %n_rows, %row_units : index
-    %w_span = index.add %w_origin_halves, %weight_halves : index
-    %tile_row0 = index.mul %row_tile, %c128 : index
-
-    %w_local = index.div %t, %c2 : index
-    %w_part = index.rem %t, %c2 : index
-    %w_row = index.add %tile_row0, %w_local : index
-    %w_offset = index.mul %w_row, %row_units : index
-    %w_part_offset = index.mul %w_part, %c17 : index
-    %w_base = index.add %w_origin_halves, %w_offset : index
-    %w_block_base = index.add %w_base, %w_part_offset : index
+    %w_span, %tile_row0, %w_local, %w_part, %w_block_base = func.call @inkling_gemm_q8_0_weight_tile_span(%w_origin, %c2, %n_rows, %row_units, %row_tile, %c128, %t, %c17) : (offset, index, index, index, index, index, index, index) -> (index, index, index, index, index)
     %w_k0 = index.mul %w_part, %c32 : index
     %w_k1 = index.add %w_k0, %c8 : index
     %w_k2 = index.add %w_k0, %c16 : index
@@ -198,31 +181,14 @@ kernel.def @inkling_gemm_wide_q8_0(%n_rows: index, %cols_cap: index) {
   %tile_col0 = index.mul %col_tile, %c128 : index
   %active = index.cmp ult, %tile_col0, %live : index
   scf.if %active {
-    %t0 = kernel.workitem.id<x> : index
-    %t = index.assume %t0 [range(%t0, 0, 255)] : index
-    %s0 = kernel.subgroup.id : index
-    %s = index.assume %s0 [range(%s0, 0, 7)] : index
-    %weight_noalias, %input_noalias, %dst_noalias = buffer.assume.noalias %weight, %input, %dst : buffer, buffer, buffer
     %w_stage = buffer.alloca<workgroup> align(16) %w_stage_bytes : buffer
     %x_stage = buffer.alloca<workgroup> align(16) %x_stage_bytes : buffer
-    %w_view = buffer.view %w_stage[%c0_offset] : buffer -> view<128x72xf16>
+    %t, %s, %weight_noalias, %input_noalias, %dst_noalias, %w_view = func.call @inkling_gemm_q8_0_workitem_setup(%weight, %input, %dst, %w_stage_bytes, %x_stage_bytes, %c0_offset, %w_stage) : (buffer, buffer, buffer, offset, offset, offset, buffer) -> (index, index, buffer, buffer, buffer, view<128x72xf16>)
     %x_view = buffer.view %x_stage[%c0_offset] : buffer -> view<128x72xf16>
     %last_live = index.sub %live, %c1 : index
     %blocks = index.div %k_size, %c32 : index
     %row_units = index.mul %blocks, %c17 : index
-    %w_origin_bytes = index.cast %w_origin : offset to index
-    %w_origin_halves = index.div %w_origin_bytes, %c2 : index
-    %weight_halves = index.mul %n_rows, %row_units : index
-    %w_span = index.add %w_origin_halves, %weight_halves : index
-    %tile_row0 = index.mul %row_tile, %c128 : index
-
-    %w_local = index.div %t, %c2 : index
-    %w_part = index.rem %t, %c2 : index
-    %w_row = index.add %tile_row0, %w_local : index
-    %w_offset = index.mul %w_row, %row_units : index
-    %w_part_offset = index.mul %w_part, %c17 : index
-    %w_base = index.add %w_origin_halves, %w_offset : index
-    %w_block_base = index.add %w_base, %w_part_offset : index
+    %w_span, %tile_row0, %w_local, %w_part, %w_block_base = func.call @inkling_gemm_q8_0_weight_tile_span(%w_origin, %c2, %n_rows, %row_units, %row_tile, %c128, %t, %c17) : (offset, index, index, index, index, index, index, index) -> (index, index, index, index, index)
     %w_k0 = index.mul %w_part, %c32 : index
     %w_k1 = index.add %w_k0, %c8 : index
     %w_k2 = index.add %w_k0, %c16 : index
@@ -288,4 +254,35 @@ kernel.def @inkling_gemm_wide_q8_0(%n_rows: index, %cols_cap: index) {
     func.call @inkling_dense_mm_wmma_store(%dst_noalias, %d_origin, %d_stride, %out_col3, %live, %last_live, %out_row1, %n_rows, %acc31, %act, %cap) : (buffer, offset, index, index, index, index, index, index, vector<8xf32>, index, f32)
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (12 ops each).
+func.def inline @inkling_gemm_q8_0_weight_tile_span(%w_origin: offset, %c2: index, %n_rows: index, %row_units: index, %row_tile: index, %c128: index, %t: index, %c17: index) -> (index, index, index, index, index) {
+  %w_origin_bytes = index.cast %w_origin : offset to index
+  %w_origin_halves = index.div %w_origin_bytes, %c2 : index
+  %weight_halves = index.mul %n_rows, %row_units : index
+  %w_span = index.add %w_origin_halves, %weight_halves : index
+  %tile_row0 = index.mul %row_tile, %c128 : index
+
+  %w_local = index.div %t, %c2 : index
+  %w_part = index.rem %t, %c2 : index
+  %w_row = index.add %tile_row0, %w_local : index
+  %w_offset = index.mul %w_row, %row_units : index
+  %w_part_offset = index.mul %w_part, %c17 : index
+  %w_base = index.add %w_origin_halves, %w_offset : index
+  %w_block_base = index.add %w_base, %w_part_offset : index
+  func.return %w_span, %tile_row0, %w_local, %w_part, %w_block_base : index, index, index, index, index
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_gemm_q8_0_workitem_setup(%weight: buffer, %input: buffer, %dst: buffer, %w_stage_bytes: offset, %x_stage_bytes: offset, %c0_offset: offset, %w_stage: buffer) -> (index, index, buffer, buffer, buffer, view<128x72xf16>) {
+  %t0 = kernel.workitem.id<x> : index
+  %t = index.assume %t0 [range(%t0, 0, 255)] : index
+  %s0 = kernel.subgroup.id : index
+  %s = index.assume %s0 [range(%s0, 0, 7)] : index
+  %weight_noalias, %input_noalias, %dst_noalias = buffer.assume.noalias %weight, %input, %dst : buffer, buffer, buffer
+  %w_view = buffer.view %w_stage[%c0_offset] : buffer -> view<128x72xf16>
+  func.return %t, %s, %weight_noalias, %input_noalias, %dst_noalias, %w_view : index, index, buffer, buffer, buffer, view<128x72xf16>
 }

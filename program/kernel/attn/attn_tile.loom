@@ -59,15 +59,7 @@ func.def public inline @inkling_attn_stage_block(%stage: buffer, %act: buffer, %
   %cap_last = index.sub %cap, %c1 : index
   scf.if %has_act {
     scf.for %it = [%c0 to %loads step %c1] unroll {
-      %idx0 = index.madd %it, %threads, %tid : index
-      %idx = index.assume %idx0 [range(%idx0, 0, 1023)] : index
-      %row = index.div %idx, %c16 : index
-      %c8x = index.rem %idx, %c16 : index
-      %col = index.mul %c8x, %c8 : index
-      %kpos = index.add %block_pos, %row : index
-      %above = index.cmp ule, %kmin, %kpos : index
-      %below = index.cmp ult, %kpos, %kv_end : index
-      %ok = scalar.andi %above, %below : i1
+      %row, %col, %kpos, %ok = func.call @inkling_attn_stage_index(%it, %threads, %tid, %c16, %c8, %block_pos, %kmin, %kv_end) : (index, index, index, index, index, index, index, index) -> (index, index, index, i1)
       %from_act = index.cmp uge, %kpos, %pos0 : index
       %kact = index.max %kpos, %pos0 : index
       %rel = index.sub %kact, %pos0 : index
@@ -84,15 +76,7 @@ func.def public inline @inkling_attn_stage_block(%stage: buffer, %act: buffer, %
     }
   } else {
     scf.for %it = [%c0 to %loads step %c1] unroll {
-      %idx0 = index.madd %it, %threads, %tid : index
-      %idx = index.assume %idx0 [range(%idx0, 0, 1023)] : index
-      %row = index.div %idx, %c16 : index
-      %c8x = index.rem %idx, %c16 : index
-      %col = index.mul %c8x, %c8 : index
-      %kpos = index.add %block_pos, %row : index
-      %above = index.cmp ule, %kmin, %kpos : index
-      %below = index.cmp ult, %kpos, %kv_end : index
-      %ok = scalar.andi %above, %below : i1
+      %row, %col, %kpos, %ok = func.call @inkling_attn_stage_index(%it, %threads, %tid, %c16, %c8, %block_pos, %kmin, %kv_end) : (index, index, index, index, index, index, index, index) -> (index, index, index, i1)
       %at = index.madd %row, %c128, %col : index
       %c = vector.load %cache_view[%at] : view<8192xf16> -> vector<8xf16>
       %value = scf.select %ok, %c, %zero8 : vector<8xf16>
@@ -573,4 +557,20 @@ kernel.def export("inkling_attn_tile") @inkling_attn_tile(%grid_x: index, %grid_
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (9 ops each).
+func.def inline @inkling_attn_stage_index(%it: index, %threads: index, %tid: index, %c16: index, %c8: index, %block_pos: index, %kmin: index, %kv_end: index) -> (index, index, index, i1) {
+  %idx0 = index.madd %it, %threads, %tid : index
+  %idx = index.assume %idx0 [range(%idx0, 0, 1023)] : index
+  %row = index.div %idx, %c16 : index
+  %c8x = index.rem %idx, %c16 : index
+  %col = index.mul %c8x, %c8 : index
+  %kpos = index.add %block_pos, %row : index
+  %above = index.cmp ule, %kmin, %kpos : index
+  %below = index.cmp ult, %kpos, %kv_end : index
+  %ok = scalar.andi %above, %below : i1
+  func.return %row, %col, %kpos, %ok : index, index, index, i1
 }

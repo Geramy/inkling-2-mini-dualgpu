@@ -60,22 +60,8 @@ kernel.def export("inkling_router_logits") @inkling_router_logits(%n: index) {
           %h1 = vector.fptrunc %v1 : vector<4xf32> to vector<4xf16>
           %h2 = vector.fptrunc %v2 : vector<4xf32> to vector<4xf16>
           %h3 = vector.fptrunc %v3 : vector<4xf32> to vector<4xf16>
-          %a0 = vector.extract %h0[0] : vector<4xf16> -> f16
-          %a1 = vector.extract %h0[1] : vector<4xf16> -> f16
-          %a2 = vector.extract %h0[2] : vector<4xf16> -> f16
-          %a3 = vector.extract %h0[3] : vector<4xf16> -> f16
-          %b0 = vector.extract %h1[0] : vector<4xf16> -> f16
-          %b1 = vector.extract %h1[1] : vector<4xf16> -> f16
-          %b2 = vector.extract %h1[2] : vector<4xf16> -> f16
-          %b3 = vector.extract %h1[3] : vector<4xf16> -> f16
-          %d0 = vector.extract %h2[0] : vector<4xf16> -> f16
-          %d1 = vector.extract %h2[1] : vector<4xf16> -> f16
-          %d2 = vector.extract %h2[2] : vector<4xf16> -> f16
-          %d3 = vector.extract %h2[3] : vector<4xf16> -> f16
-          %f0 = vector.extract %h3[0] : vector<4xf16> -> f16
-          %f1 = vector.extract %h3[1] : vector<4xf16> -> f16
-          %f2 = vector.extract %h3[2] : vector<4xf16> -> f16
-          %f3 = vector.extract %h3[3] : vector<4xf16> -> f16
+          %a0, %a1, %a2, %a3, %b0, %b1, %b2, %b3 = func.call @inkling_router_split_f16x8(%h0, %h1) : (vector<4xf16>, vector<4xf16>) -> (f16, f16, f16, f16, f16, f16, f16, f16)
+          %d0, %d1, %d2, %d3, %f0, %f1, %f2, %f3 = func.call @inkling_router_split_f16x8(%h2, %h3) : (vector<4xf16>, vector<4xf16>) -> (f16, f16, f16, f16, f16, f16, f16, f16)
           %nat = vector.from_elements %a0, %a1, %a2, %a3, %b0, %b1, %b2, %b3, %d0, %d1, %d2, %d3, %f0, %f1, %f2, %f3 : vector<16xf16>
           %packed = func.call @inkling_x_pack(%nat) : (vector<16xf16>) -> (vector<16xf16>)
           vector.store %packed, %x16v[%token, %e] : vector<16xf16>, view<[%n]x[%c2304]xf16>
@@ -130,30 +116,8 @@ kernel.def export("inkling_router_logits") @inkling_router_logits(%n: index) {
   %z3 = kernel.subgroup.reduce<addf> %s3 : f32
   %leader = index.cmp eq, %lane, %c0 : index
   scf.if %leader {
-    %i0 = index.add %t0, %c0 : index
-    %l0 = index.cmp ult, %i0, %n : index
-    scf.if %l0 {
-      %tk = index.assume %i0 [ge(%i0, 0), lt(%i0, %n)] : index
-      view.store %z0, %lv[%tk, %row] : f32, view<[%n]x128xf32>
-    }
-    %i1 = index.add %t0, %c1 : index
-    %l1 = index.cmp ult, %i1, %n : index
-    scf.if %l1 {
-      %tk = index.assume %i1 [ge(%i1, 0), lt(%i1, %n)] : index
-      view.store %z1, %lv[%tk, %row] : f32, view<[%n]x128xf32>
-    }
-    %i2 = index.add %t0, %c2 : index
-    %l2 = index.cmp ult, %i2, %n : index
-    scf.if %l2 {
-      %tk = index.assume %i2 [ge(%i2, 0), lt(%i2, %n)] : index
-      view.store %z2, %lv[%tk, %row] : f32, view<[%n]x128xf32>
-    }
-    %i3 = index.add %t0, %c3 : index
-    %l3 = index.cmp ult, %i3, %n : index
-    scf.if %l3 {
-      %tk = index.assume %i3 [ge(%i3, 0), lt(%i3, %n)] : index
-      view.store %z3, %lv[%tk, %row] : f32, view<[%n]x128xf32>
-    }
+    func.call @inkling_router_store_zero_if_live(%t0, %c0, %n, %z0, %lv, %row, %c1, %z1) : (index, index, index, f32, view<[%n]x128xf32>, index, index, f32)
+    func.call @inkling_router_store_zero_if_live(%t0, %c2, %n, %z2, %lv, %row, %c3, %z3) : (index, index, index, f32, view<[%n]x128xf32>, index, index, f32)
   }
   kernel.return
 }
@@ -378,4 +342,36 @@ kernel.def export("inkling_router_decode") @inkling_router_decode() {
     func.call @inkling_experts_route_groups(%n, %live, %tile, %ids, %tasks) : (index, index, index, buffer, buffer)
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (12 ops each).
+func.def inline @inkling_router_store_zero_if_live(%t0: index, %c0: index, %n: index, %z0: f32, %lv: view<[%n]x128xf32>, %row: index, %c1: index, %z1: f32) {
+  %i0 = index.add %t0, %c0 : index
+  %l0 = index.cmp ult, %i0, %n : index
+  scf.if %l0 {
+    %tk = index.assume %i0 [ge(%i0, 0), lt(%i0, %n)] : index
+    view.store %z0, %lv[%tk, %row] : f32, view<[%n]x128xf32>
+  }
+  %i1 = index.add %t0, %c1 : index
+  %l1 = index.cmp ult, %i1, %n : index
+  scf.if %l1 {
+    %tk = index.assume %i1 [ge(%i1, 0), lt(%i1, %n)] : index
+    view.store %z1, %lv[%tk, %row] : f32, view<[%n]x128xf32>
+  }
+  func.return
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_router_split_f16x8(%h0: vector<4xf16>, %h1: vector<4xf16>) -> (f16, f16, f16, f16, f16, f16, f16, f16) {
+  %a0 = vector.extract %h0[0] : vector<4xf16> -> f16
+  %a1 = vector.extract %h0[1] : vector<4xf16> -> f16
+  %a2 = vector.extract %h0[2] : vector<4xf16> -> f16
+  %a3 = vector.extract %h0[3] : vector<4xf16> -> f16
+  %b0 = vector.extract %h1[0] : vector<4xf16> -> f16
+  %b1 = vector.extract %h1[1] : vector<4xf16> -> f16
+  %b2 = vector.extract %h1[2] : vector<4xf16> -> f16
+  %b3 = vector.extract %h1[3] : vector<4xf16> -> f16
+  func.return %a0, %a1, %a2, %a3, %b0, %b1, %b2, %b3 : f16, f16, f16, f16, f16, f16, f16, f16
 }

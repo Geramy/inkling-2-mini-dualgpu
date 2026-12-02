@@ -23,17 +23,7 @@ func.def public inline @inkling_dense_rms_row(%width_in: index, %input: buffer, 
   %scales = buffer.view %weight[%b0] : buffer -> view<[%width]xf32>
   %c3 = index.constant 3 : index
   %partial = scf.for %e = [%first to %width step %step](%acc = %zero : f32) -> (f32) {
-    %eb = index.assume %e [range(%e, 0, 2147483640)] : index
-    %last = index.add %eb, %c3 : index
-    %fits = index.cmp ult, %last, %width : index
-    %next = scf.if %fits -> (f32) {
-      %x = vector.load %src[%eb] : view<[%width]xf32> -> vector<4xf32>
-      %sq = vector.mulf %x, %x : vector<4xf32>
-      %r = vector.reduce<addf> %sq, %acc : vector<4xf32>, f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %acc : f32
-    }
+    %next = func.call @inkling_norm_guarded_vec4_accumulate(%e, %c3, %width, %src, %acc) : (index, index, index, view<[%width]xf32>, f32) -> (f32)
     scf.yield %next : f32
   }
   %sum = kernel.workgroup.reduce<addf> %partial : f32
@@ -225,17 +215,7 @@ kernel.def @inkling_rms_norm_heads(%rows: index) {
       %start = index.add %base, %lane_values : index
       %end = index.add %base, %group : index
       %partial = scf.for %e = [%start to %end step %span](%acc = %zero : f32) -> (f32) {
-        %eb = index.assume %e [range(%e, 0, 2147483640)] : index
-    %last = index.add %eb, %c3 : index
-        %fits = index.cmp ult, %last, %width : index
-        %next = scf.if %fits -> (f32) {
-          %x = vector.load %src[%eb] : view<[%width]xf32> -> vector<4xf32>
-          %sq = vector.mulf %x, %x : vector<4xf32>
-          %r = vector.reduce<addf> %sq, %acc : vector<4xf32>, f32
-          scf.yield %r : f32
-        } else {
-          scf.yield %acc : f32
-        }
+        %next = func.call @inkling_norm_guarded_vec4_accumulate(%e, %c3, %width, %src, %acc) : (index, index, index, view<[%width]xf32>, f32) -> (f32)
         scf.yield %next : f32
       }
       %sum = kernel.subgroup.reduce<addf> %partial : f32
@@ -254,4 +234,22 @@ kernel.def @inkling_rms_norm_heads(%rows: index) {
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (9 ops each).
+func.def inline @inkling_norm_guarded_vec4_accumulate(%e: index, %c3: index, %width: index, %src: view<[%width]xf32>, %acc: f32) -> (f32) {
+  %eb = index.assume %e [range(%e, 0, 2147483640)] : index
+  %last = index.add %eb, %c3 : index
+  %fits = index.cmp ult, %last, %width : index
+  %next = scf.if %fits -> (f32) {
+    %x = vector.load %src[%eb] : view<[%width]xf32> -> vector<4xf32>
+    %sq = vector.mulf %x, %x : vector<4xf32>
+    %r = vector.reduce<addf> %sq, %acc : vector<4xf32>, f32
+    scf.yield %r : f32
+  } else {
+    scf.yield %acc : f32
+  }
+  func.return %next : f32
 }

@@ -117,28 +117,20 @@ func.def public @chat_put_quoted(%output: buffer, %position: offset, %bytes: buf
 
 // Raw JSON string range (escapes preserved) to a quoted canonical string.
 func.def public @chat_put_string(%output: buffer, %position: offset, %source: buffer, %begin: i64, %length: i64) -> (offset) {
-  %c0 = index.constant 0 : offset
-  %c0_i64 = scalar.constant 0 : i64
   %bounded = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
   %size = index.cast %bounded : i64 to offset
   %scratch = buffer.alloca<private> align(1) %size : buffer
-  %decoded = func.call @unescape(%source, %begin, %length, %scratch, %c0_i64) : (buffer, i64, i64, buffer, i64) -> (i64)
-  %decoded_bounded = scalar.assume %decoded [range(%decoded, 0, 9223372036854775807)] : i64
-  %decoded_size = index.cast %decoded_bounded : i64 to offset
+  %c0, %decoded_size = func.call @chat_json_unescape_into_scratch(%length, %source, %begin, %scratch) : (i64, buffer, i64, buffer) -> (offset, offset)
   %end = func.call @chat_put_quoted(%output, %position, %scratch, %c0, %decoded_size) : (buffer, offset, buffer, offset, offset) -> (offset)
   func.return %end : offset
 }
 
 // Owned decoded copy of a raw JSON string range.
 func.def public @chat_decode(%source: buffer, %begin: i64, %length: i64) -> (buffer) {
-  %c0 = index.constant 0 : offset
-  %c0_i64 = scalar.constant 0 : i64
   %bounded = scalar.assume %length [range(%length, 0, 9223372036854775807)] : i64
   %size = index.cast %bounded : i64 to offset
   %scratch = buffer.alloca<private> align(1) %size : buffer
-  %decoded = func.call @unescape(%source, %begin, %length, %scratch, %c0_i64) : (buffer, i64, i64, buffer, i64) -> (i64)
-  %decoded_bounded = scalar.assume %decoded [range(%decoded, 0, 9223372036854775807)] : i64
-  %decoded_size = index.cast %decoded_bounded : i64 to offset
+  %c0, %decoded_size = func.call @chat_json_unescape_into_scratch(%length, %source, %begin, %scratch) : (i64, buffer, i64, buffer) -> (offset, offset)
   %exact = buffer.alloca<private> align(1) %decoded_size : buffer
   buffer.copy %scratch[%c0], %exact[%c0], %decoded_size
   func.return %exact : buffer
@@ -323,4 +315,16 @@ func.def @chat_put_value(%output: buffer, %position: offset, %source: buffer, %b
     scf.yield %other : offset
   }
   func.return %result : offset
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @chat_json_unescape_into_scratch(%length: i64, %source: buffer, %begin: i64, %scratch: buffer) -> (offset, offset) {
+  %c0 = index.constant 0 : offset
+  %c0_i64 = scalar.constant 0 : i64
+  %decoded = func.call @unescape(%source, %begin, %length, %scratch, %c0_i64) : (buffer, i64, i64, buffer, i64) -> (i64)
+  %decoded_bounded = scalar.assume %decoded [range(%decoded, 0, 9223372036854775807)] : i64
+  %decoded_size = index.cast %decoded_bounded : i64 to offset
+  func.return %c0, %decoded_size : offset, offset
 }

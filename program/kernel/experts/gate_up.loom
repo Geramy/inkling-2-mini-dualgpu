@@ -1,7 +1,7 @@
 // gate_up GEMV over route records, fused with the per-expert scale and SiTU. One 8-lane group per (gate row, up row) pair; a wave has 4 groups, a workgroup 4 waves.
 // act[route][1152] = 4 tanh(g/4) sigmoid(g) 25 tanh(u/25) with g, u = scale[e] * dot(row, x[token]). The result is f16 in slot order.
 
-func.decl @inkling_experts_records(%n: index) -> (index)
+func.decl pure @inkling_experts_records(%n: index) -> (index)
 func.decl @inkling_experts_row_bytes(%wtype: index, %units: index) -> (offset)
 func.decl @inkling_nvfp4_unit_raw(%w: buffer, %row: offset, %units: index, %unit: index) -> (i32, i32, i32)
 func.decl @inkling_nvfp4_unit_decode(%scales: i32, %v0: i32, %v1: i32, %unit: index) -> (vector<16xf16>, f32)

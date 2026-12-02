@@ -133,20 +133,7 @@ kernel.def @inkling_sample_stats(%rows_value: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%blocks, %rows, %c1_index) workgroup_size(%threads, %c1_index, %c1_index) : index
 } launch(%rows_value: index, %logit_stride: index, %epoch: buffer, %logits: buffer, %scratch: buffer) {
-  %origin = index.constant 0 : offset
-  %c0 = index.constant 0 : index
-  %c1_index = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %blocks = index.constant 128 : index
-  %columns = index.constant 200058 : index
-  %thread = kernel.workitem.id<x> : index
-  %block = kernel.workgroup.id<x> : index
-  %row_value = kernel.workgroup.id<y> : index
-  %rows = index.assume %rows_value [range(%rows_value, 1, 16777216)] : index
-  %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %rows)] : index
-  %packet_capacity = config.get @inkling.packet_capacity : index
-  %live, %temperature, %top_p, %top_k, %excluded, %seed, %position = func.call @chat_sample_policy(%row, %packet_capacity, %epoch) : (index, index, buffer) -> (i1, f32, f32, i32, i32, i64, i64)
-  %deterministic, %fast = func.call @chat_sample_mode(%temperature, %top_p, %top_k) : (f32, f32, i32) -> (i1, i1)
+  %origin, %c0, %c1_index, %threads, %blocks, %columns, %thread, %block, %rows, %row, %live, %temperature, %excluded, %seed, %position, %deterministic, %fast = func.call @chat_sampler_launch_constants(%rows_value, %epoch) : (index, buffer) -> (offset, index, index, index, index, index, index, index, index, index, i1, f32, i32, i64, i64, i1, i1)
   %go = scalar.andi %live, %fast : i1
   scf.if %go {
     %begin, %end = func.call @chat_sample_span(%block) : (index) -> (index, index)
@@ -201,20 +188,7 @@ kernel.def @inkling_sample_draw(%rows_value: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%blocks, %rows, %c1_index) workgroup_size(%threads, %c1_index, %c1_index) : index
 } launch(%rows_value: index, %logit_stride: index, %epoch: buffer, %logits: buffer, %scratch: buffer) {
-  %origin = index.constant 0 : offset
-  %c0 = index.constant 0 : index
-  %c1_index = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %blocks = index.constant 128 : index
-  %columns = index.constant 200058 : index
-  %thread = kernel.workitem.id<x> : index
-  %block = kernel.workgroup.id<x> : index
-  %row_value = kernel.workgroup.id<y> : index
-  %rows = index.assume %rows_value [range(%rows_value, 1, 16777216)] : index
-  %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %rows)] : index
-  %packet_capacity = config.get @inkling.packet_capacity : index
-  %live, %temperature, %top_p, %top_k, %excluded, %seed, %position = func.call @chat_sample_policy(%row, %packet_capacity, %epoch) : (index, index, buffer) -> (i1, f32, f32, i32, i32, i64, i64)
-  %deterministic, %fast = func.call @chat_sample_mode(%temperature, %top_p, %top_k) : (f32, f32, i32) -> (i1, i1)
+  %origin, %c0, %c1_index, %threads, %blocks, %columns, %thread, %block, %rows, %row, %live, %temperature, %excluded, %seed, %position, %deterministic, %fast = func.call @chat_sampler_launch_constants(%rows_value, %epoch) : (index, buffer) -> (offset, index, index, index, index, index, index, index, index, index, i1, f32, i32, i64, i64, i1, i1)
   %true = scalar.constant true : i1
   %random = scalar.xori %deterministic, %true : i1
   %drawn = scalar.andi %fast, %random : i1
@@ -354,4 +328,25 @@ kernel.def @inkling_sample_rows(%rows_value: index) {
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (14 ops each).
+func.def inline @chat_sampler_launch_constants(%rows_value: index, %epoch: buffer) -> (offset, index, index, index, index, index, index, index, index, index, i1, f32, i32, i64, i64, i1, i1) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %blocks = index.constant 128 : index
+  %columns = index.constant 200058 : index
+  %thread = kernel.workitem.id<x> : index
+  %block = kernel.workgroup.id<x> : index
+  %row_value = kernel.workgroup.id<y> : index
+  %rows = index.assume %rows_value [range(%rows_value, 1, 16777216)] : index
+  %row = index.assume %row_value [ge(%row_value, 0), lt(%row_value, %rows)] : index
+  %packet_capacity = config.get @inkling.packet_capacity : index
+  %live, %temperature, %top_p, %top_k, %excluded, %seed, %position = func.call @chat_sample_policy(%row, %packet_capacity, %epoch) : (index, index, buffer) -> (i1, f32, f32, i32, i32, i64, i64)
+  %deterministic, %fast = func.call @chat_sample_mode(%temperature, %top_p, %top_k) : (f32, f32, i32) -> (i1, i1)
+  func.return %origin, %c0, %c1_index, %threads, %blocks, %columns, %thread, %block, %rows, %row, %live, %temperature, %excluded, %seed, %position, %deterministic, %fast : offset, index, index, index, index, index, index, index, index, index, i1, f32, i32, i64, i64, i1, i1
 }

@@ -207,24 +207,7 @@ kernel.def export("inkling_mix_states") @inkling_mix_states(%cap: index, %ncommi
     %has1 = index.cmp ugt, %nq_r, %c1 : index
     %has2 = index.cmp ugt, %nq_r, %c2 : index
     %has3 = index.cmp ugt, %nq_r, %c3 : index
-    %dot1 = scf.if %has1 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %dot1_lane {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
-    %dot2 = scf.if %has2 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %dot2_lane {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
-    %dot3 = scf.if %has3 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %dot3_lane {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
+    %dot1, %dot2, %dot3 = func.call @inkling_mix_states_reduce_dots_if(%has1, %dot1_lane, %f0, %has2, %dot2_lane, %has3, %dot3_lane) : (i1, f32, f32, i1, f32, i1, f32) -> (f32, f32, f32)
     %scale = scalar.mulf %rinv, %inv_scale : f32
     %lane0 = index.cmp eq, %lane, %c0 : index
     scf.if %lane0 {
@@ -284,24 +267,7 @@ kernel.def export("inkling_mix_states") @inkling_mix_states(%cap: index, %ncommi
     %t2 = vector.reduce<addf> %q21, %f0 : vector<4xf32>, f32
     %t3 = vector.reduce<addf> %q31, %f0 : vector<4xf32>, f32
     %z0 = kernel.subgroup.reduce<addf> %t0 {cluster_size = 32} : f32
-    %z1 = scf.if %has1 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %t1 {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
-    %z2 = scf.if %has2 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %t2 {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
-    %z3 = scf.if %has3 -> (f32) {
-      %r = kernel.subgroup.reduce<addf> %t3 {cluster_size = 32} : f32
-      scf.yield %r : f32
-    } else {
-      scf.yield %f0 : f32
-    }
+    %z1, %z2, %z3 = func.call @inkling_mix_states_reduce_dots_if(%has1, %t1, %f0, %has2, %t2, %has3, %t3) : (i1, f32, f32, i1, f32, i1, f32) -> (f32, f32, f32)
     scf.if %lane0 {
       %k0 = index.madd %c0, %c9, %wave : index
       %k1 = index.madd %c1, %c9, %wave : index
@@ -392,4 +358,29 @@ kernel.def export("inkling_mix_states") @inkling_mix_states(%cap: index, %ncommi
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (12 ops each).
+func.def inline @inkling_mix_states_reduce_dots_if(%has1: i1, %dot1_lane: f32, %f0: f32, %has2: i1, %dot2_lane: f32, %has3: i1, %dot3_lane: f32) -> (f32, f32, f32) {
+  %dot1 = scf.if %has1 -> (f32) {
+    %r = kernel.subgroup.reduce<addf> %dot1_lane {cluster_size = 32} : f32
+    scf.yield %r : f32
+  } else {
+    scf.yield %f0 : f32
+  }
+  %dot2 = scf.if %has2 -> (f32) {
+    %r = kernel.subgroup.reduce<addf> %dot2_lane {cluster_size = 32} : f32
+    scf.yield %r : f32
+  } else {
+    scf.yield %f0 : f32
+  }
+  %dot3 = scf.if %has3 -> (f32) {
+    %r = kernel.subgroup.reduce<addf> %dot3_lane {cluster_size = 32} : f32
+    scf.yield %r : f32
+  } else {
+    scf.yield %f0 : f32
+  }
+  func.return %dot1, %dot2, %dot3 : f32, f32, f32
 }

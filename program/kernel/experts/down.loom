@@ -1,7 +1,7 @@
 // down GEMV over route records with the per-expert scale. One 8-lane group per output row, 4 rows per wave, 4 waves per workgroup.
 // dout[route][2304] = scale[e] * dot(W_down[e] row, act[route]). act is f16 in slot order (gate_up output).
 
-func.decl @inkling_experts_records(%n: index) -> (index)
+func.decl pure @inkling_experts_records(%n: index) -> (index)
 func.decl @inkling_experts_row_bytes(%wtype: index, %units: index) -> (offset)
 func.decl @inkling_nvfp4_unit_raw(%w: buffer, %row: offset, %units: index, %unit: index) -> (i32, i32, i32)
 func.decl @inkling_nvfp4_unit_decode(%scales: i32, %v0: i32, %v1: i32, %unit: index) -> (vector<16xf16>, f32)
@@ -94,14 +94,7 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
       %cN = index.assume %iters [ge(%iters, 1), le(%iters, 9)] : index
       %cLast = index.sub %cN, %c1 : index
       %k8_0 = index.constant 0 : index
-      %o0_0 = index.add %lr, %k8_0 : index
-      %r0_0 = index.add %slice_first, %o0_0 : index
-      %u0_0 = index.min %r0_0, %slice_last : index
-      %uw0_0 = index.sub %u0_0, %dn_unit0 : index
-      %pre_a0, %pre_b0, %pre_c0 = func.call @inkling_nvfp4_unit_raw(%w, %w_byte, %dn_units, %uw0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
-      %ef0 = index.mul %u0_0, %c16 : index
-      %efa0 = index.assume %ef0 [ge(%ef0, 0), le(%ef0, 1136)] : index
-      %x0_0 = vector.load %av[%route_f, %efa0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
+      %pre_a0, %pre_b0, %pre_c0, %x0_0 = func.call @inkling_experts_down_preload_units(%lr, %k8_0, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
       %zero_f = scalar.constant 0.0 : f32
       %fa, %r_wa0, %r_wb0, %r_wc0, %r_cx0 = scf.for %i = [%c0 to %cN step %c1](%pa = %zero_f : f32, %wa0 = %pre_a0 : i32, %wb0 = %pre_b0 : i32, %wc0 = %pre_c0 : i32, %cx0 = %x0_0 : vector<16xf16>) -> (f32, i32, i32, i32, vector<16xf16>) {
         %i1 = index.add %i, %c1 : index
@@ -118,14 +111,7 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
         %holds0 = index.cmp ult, %off0, %slice_units : index
         %na0 = index.add %ing, %ck0 : index
         %nb0 = index.mul %na0, %c8 : index
-        %offn0 = index.add %nb0, %lr : index
-        %rawn0 = index.add %slice_first, %offn0 : index
-        %unit_n0 = index.min %rawn0, %slice_last : index
-        %unit_wn0 = index.sub %unit_n0, %dn_unit0 : index
-        %n_a0, %n_b0, %n_c0 = func.call @inkling_nvfp4_unit_raw(%w, %w_byte, %dn_units, %unit_wn0) : (buffer, offset, index, index) -> (i32, i32, i32)
-        %en_raw0 = index.mul %unit_n0, %c16 : index
-        %en0 = index.assume %en_raw0 [ge(%en_raw0, 0), le(%en_raw0, 1136)] : index
-        %xn0 = vector.load %av[%route_f, %en0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
+        %n_a0, %n_b0, %n_c0, %xn0 = func.call @inkling_experts_down_preload_units(%nb0, %lr, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
         %codes0, %scale0 = func.call @inkling_nvfp4_unit_decode(%wa0, %wb0, %wc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
         %d0 = func.call @inkling_unit_dot(%codes0, %cx0, %scale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
         %a0 = scalar.addf %pa, %d0 : f32
@@ -193,4 +179,19 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
     }
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_experts_down_preload_units(%lr: index, %k8_0: index, %slice_first: index, %slice_last: index, %dn_unit0: index, %w: buffer, %w_byte: offset, %dn_units: index, %c16: index, %routes: index, %c1152: index, %av: view<[%routes]x[%c1152]xf16>, %route_f: index) -> (i32, i32, i32, vector<16xf16>) {
+  %o0_0 = index.add %lr, %k8_0 : index
+  %r0_0 = index.add %slice_first, %o0_0 : index
+  %u0_0 = index.min %r0_0, %slice_last : index
+  %uw0_0 = index.sub %u0_0, %dn_unit0 : index
+  %pre_a0, %pre_b0, %pre_c0 = func.call @inkling_nvfp4_unit_raw(%w, %w_byte, %dn_units, %uw0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
+  %ef0 = index.mul %u0_0, %c16 : index
+  %efa0 = index.assume %ef0 [ge(%ef0, 0), le(%ef0, 1136)] : index
+  %x0_0 = vector.load %av[%route_f, %efa0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
+  func.return %pre_a0, %pre_b0, %pre_c0, %x0_0 : i32, i32, i32, vector<16xf16>
 }

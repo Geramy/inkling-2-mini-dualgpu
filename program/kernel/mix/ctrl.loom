@@ -99,14 +99,7 @@ kernel.def export("inkling_ctrl_down") @inkling_ctrl_down(%cap: index, %nc: inde
   %first_token = index.mul %tile, %tokens : index
   %tile_active = index.cmp ult, %first_token, %live : index
   scf.if %tile_active {
-    %row = index.div %tid, %c4 : index
-    %kl = index.rem %tid, %c4 : index
-    %chunk_x = index.div %embd, %chunk : index
-    %in_x = index.cmp ult, %kc, %chunk_x : index
-    %x_col = index.madd %c, %x_col_step, %x_col0 : index
-    %m_col = index.add %m_col0, %c : index
-    %chunk_start = index.mul %kc, %chunk : index
-    %m_start = index.sub %chunk_start, %embd : index
+    %row, %kl, %chunk_x, %in_x, %x_col, %m_col, %chunk_start, %m_start = func.call @inkling_ctrl_lane_coords(%tid, %c4, %embd, %chunk, %kc, %c, %x_col_step, %x_col0, %m_col0) : (index, index, index, index, index, index, index, index, index) -> (index, index, index, i1, index, index, index, index)
     %src = scf.select %in_x, %x, %m : buffer
     %col = scf.select %in_x, %x_col, %m_col : index
     %local = scf.select %in_x, %chunk_start, %m_start : index
@@ -132,18 +125,7 @@ kernel.def export("inkling_ctrl_down") @inkling_ctrl_down(%cap: index, %nc: inde
       scf.if %token_live {
         %tok_base = index.madd %token, %embd, %col_base : index
         %in_base = index.add %tok_base, %local : index
-        %in_bytes = index.scale %in_base, %four : index, offset -> offset
-        %in_view = buffer.view %src[%in_bytes] : buffer -> view<512xf32>
-        %acc = scf.for %j = [%c0 to %nj step %c1](%a = %zero4 : vector<4xf32>) -> (vector<4xf32>) unroll {
-          %vec = index.madd %j, %c4, %kl : index
-          %e = index.mul %vec, %c4 : index
-          %xv = vector.load %in_view[%e] : view<512xf32> -> vector<4xf32>
-          %w4 = vector.extract %bank[%j] : vector<[%nj]x4xf32> -> vector<4xf32>
-          %s = vector.fmaf %w4, %xv, %a : vector<4xf32>
-          scf.yield %s : vector<4xf32>
-        }
-        %lane = vector.reduce<addf> %acc, %f0 : vector<4xf32>, f32
-        %sum = kernel.subgroup.reduce<addf> %lane {cluster_size = 4} : f32
+        %sum = func.call @inkling_ctrl_dot_accumulate(%in_base, %four, %src, %c0, %nj, %c1, %zero4, %c4, %kl, %bank, %f0) : (index, offset, buffer, index, index, index, vector<4xf32>, index, index, vector<[%nj]x4xf32>, f32) -> (f32)
         scf.if %writer {
           %pc = index.madd %c, %cap_in, %token : index
           %pk = index.madd %pc, %kcs, %kc : index
@@ -180,34 +162,7 @@ kernel.def export("inkling_ctrl_z") @inkling_ctrl_z(%cap: index, %nc: index) {
   scf.if %active {
     %x_col = index.madd %c, %x_col_step, %x_col0 : index
     %m_col = index.add %m_col0, %c : index
-    %rx_i0 = index.madd %x_col, %cap_in, %token : index
-    %rm_i0 = index.madd %m_col, %cap_in, %token : index
-    %rx_i = index.assume %rx_i0 [range(%rx_i0, 0, 2147483640)] : index
-    %rm_i = index.assume %rm_i0 [range(%rm_i0, 0, 2147483640)] : index
-    %rx = func.call @inkling_ctrl_f32(%rinv_x, %rx_i) : (buffer, index) -> (f32)
-    %rm = func.call @inkling_ctrl_f32(%rinv_m, %rm_i) : (buffer, index) -> (f32)
-    %kcs = index.div %full, %chunk : index
-    %chunk_x = index.div %embd, %chunk : index
-    %pc = index.madd %c, %cap_in, %token : index
-    %pk0 = index.mul %pc, %kcs : index
-    %zx = scf.for %k = [%c0 to %chunk_x step %c1](%a = %f0 : f32) -> (f32) unroll {
-      %pk = index.add %pk0, %k : index
-      %pe0 = index.madd %pk, %c64, %o : index
-      %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
-      %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
-      %s = scalar.addf %a, %p : f32
-      scf.yield %s : f32
-    }
-    %zm = scf.for %k = [%chunk_x to %kcs step %c1](%a = %f0 : f32) -> (f32) unroll {
-      %pk = index.add %pk0, %k : index
-      %pe0 = index.madd %pk, %c64, %o : index
-      %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
-      %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
-      %s = scalar.addf %a, %p : f32
-      scf.yield %s : f32
-    }
-    %zx_s = scalar.mulf %zx, %rx : f32
-    %z_val = scalar.fmaf %zm, %rm, %zx_s : f32
+    %pc, %z_val = func.call @inkling_ctrl_load_row_inverses(%x_col, %cap_in, %token, %m_col, %rinv_x, %rinv_m, %full, %chunk, %embd, %c, %c0, %c1, %f0, %c64, %o, %part) : (index, index, index, index, buffer, buffer, index, index, index, index, index, index, f32, index, index, buffer) -> (index, f32)
     %zi0 = index.madd %pc, %c64, %o : index
     %zi = index.assume %zi0 [range(%zi0, 0, 2147483640)] : index
     func.call @inkling_ctrl_store(%z, %zi, %z_val) : (buffer, index, f32)
@@ -403,30 +358,8 @@ kernel.def export("inkling_ctrl_apply") @inkling_ctrl_apply(%cap: index, %nc: in
       %ok1 = scalar.andi %i1, %l1 : i1
       %ok2 = scalar.andi %i2, %l2 : i1
       %ok3 = scalar.andi %i3, %l3 : i1
-      %x0, %m0 = scf.if %ok0 -> (f32, f32) {
-        %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t0, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
-        scf.yield %a, %b : f32, f32
-      } else {
-        scf.yield %f0, %f0 : f32, f32
-      }
-      %x1, %m1 = scf.if %ok1 -> (f32, f32) {
-        %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t1, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
-        scf.yield %a, %b : f32, f32
-      } else {
-        scf.yield %f0, %f0 : f32, f32
-      }
-      %x2, %m2 = scf.if %ok2 -> (f32, f32) {
-        %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t2, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
-        scf.yield %a, %b : f32, f32
-      } else {
-        scf.yield %f0, %f0 : f32, f32
-      }
-      %x3, %m3 = scf.if %ok3 -> (f32, f32) {
-        %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t3, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
-        scf.yield %a, %b : f32, f32
-      } else {
-        scf.yield %f0, %f0 : f32, f32
-      }
+      %x0, %m0, %x1, %m1 = func.call @inkling_ctrl_load_xm_if(%ok0, %x, %m, %t0, %o, %x_col, %m_col, %col_stride, %f0, %ok1, %t1) : (i1, buffer, buffer, index, index, index, index, index, f32, i1, index) -> (f32, f32, f32, f32)
+      %x2, %m2, %x3, %m3 = func.call @inkling_ctrl_load_xm_if(%ok2, %x, %m, %t2, %o, %x_col, %m_col, %col_stride, %f0, %ok3, %t3) : (i1, buffer, buffer, index, index, index, index, index, f32, i1, index) -> (f32, f32, f32, f32)
       scf.if %ok0 {
         func.call @inkling_ctrl_row_token(%z_store, %tb0, %bankf, %bankg, %x0, %m0, %out, %c, %t0, %o, %col_stride) : (buffer, index, vector<16x4xf32>, vector<16x4xf32>, f32, f32, buffer, index, index, index, index)
       }
@@ -495,34 +428,7 @@ kernel.def export("inkling_ctrl_apply_z") @inkling_ctrl_apply_z(%cap: index, %nc
   %z_lds = buffer.view %z_store[%origin] : buffer -> view<64xf32>
   %is_z = index.cmp ult, %tid, %c64 : index
   scf.if %is_z {
-    %rx_i0 = index.madd %x_col, %cap_in, %token : index
-    %rm_i0 = index.madd %m_col, %cap_in, %token : index
-    %rx_i = index.assume %rx_i0 [range(%rx_i0, 0, 2147483640)] : index
-    %rm_i = index.assume %rm_i0 [range(%rm_i0, 0, 2147483640)] : index
-    %rx = func.call @inkling_ctrl_f32(%rinv_x, %rx_i) : (buffer, index) -> (f32)
-    %rm = func.call @inkling_ctrl_f32(%rinv_m, %rm_i) : (buffer, index) -> (f32)
-    %kcs = index.div %full, %chunk : index
-    %chunk_x = index.div %embd, %chunk : index
-    %pc = index.madd %c, %cap_in, %token : index
-    %pk0 = index.mul %pc, %kcs : index
-    %zx = scf.for %k = [%c0 to %chunk_x step %c1](%a = %f0 : f32) -> (f32) unroll {
-      %pk = index.add %pk0, %k : index
-      %pe0 = index.madd %pk, %c64, %tid : index
-      %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
-      %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
-      %s = scalar.addf %a, %p : f32
-      scf.yield %s : f32
-    }
-    %zm = scf.for %k = [%chunk_x to %kcs step %c1](%a = %f0 : f32) -> (f32) unroll {
-      %pk = index.add %pk0, %k : index
-      %pe0 = index.madd %pk, %c64, %tid : index
-      %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
-      %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
-      %s = scalar.addf %a, %p : f32
-      scf.yield %s : f32
-    }
-    %zx_s = scalar.mulf %zx, %rx : f32
-    %z_val = scalar.fmaf %zm, %rm, %zx_s : f32
+    %pc, %z_val = func.call @inkling_ctrl_load_row_inverses(%x_col, %cap_in, %token, %m_col, %rinv_x, %rinv_m, %full, %chunk, %embd, %c, %c0, %c1, %f0, %c64, %tid, %part) : (index, index, index, index, buffer, buffer, index, index, index, index, index, index, f32, index, index, buffer) -> (index, f32)
     view.store %z_val, %z_lds[%tid] : f32, view<64xf32>
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
@@ -583,14 +489,7 @@ kernel.def export("inkling_ctrl_down_msg") @inkling_ctrl_down_msg(%cap: index, %
   %live = func.call @inkling_ctrl_live(%spans) : (buffer) -> (index)
   %active = index.cmp ult, %token, %live : index
   scf.if %active {
-    %wave = index.div %tid, %c32 : index
-    %lane = index.rem %tid, %c32 : index
-    %chunk_x = index.div %embd, %chunk : index
-    %in_x = index.cmp ult, %kc, %chunk_x : index
-    %x_col = index.madd %c, %x_col_step, %x_col0 : index
-    %m_col = index.add %m_col0, %c : index
-    %chunk_start = index.mul %kc, %chunk : index
-    %m_rel = index.sub %chunk_start, %embd : index
+    %wave, %lane, %chunk_x, %in_x, %x_col, %m_col, %chunk_start, %m_rel = func.call @inkling_ctrl_lane_coords(%tid, %c32, %embd, %chunk, %kc, %c, %x_col_step, %x_col0, %m_col0) : (index, index, index, index, index, index, index, index, index) -> (index, index, index, i1, index, index, index, index)
     %m_start0 = scf.select %in_x, %c0, %m_rel : index
     %m_start = index.assume %m_start0 [range(%m_start0, 0, 2304)] : index
     %down = func.call @inkling_ctrl_pick(%c, %down0, %down1, %down2) : (index, buffer, buffer, buffer) -> (buffer)
@@ -731,32 +630,10 @@ kernel.def export("inkling_ctrl_down_msg") @inkling_ctrl_down_msg(%cap: index, %
     %x_base = index.add %tok_base, %chunk_start : index
     %l_base = index.add %m_start, %c64 : index
     %sum = scf.if %in_x -> (f32) {
-      %in_bytes = index.scale %x_base, %four : index, offset -> offset
-      %in_view = buffer.view %x[%in_bytes] : buffer -> view<512xf32>
-      %acc = scf.for %j = [%c0 to %nj step %c1](%a = %zero4 : vector<4xf32>) -> (vector<4xf32>) unroll {
-        %vec = index.madd %j, %c4, %kl : index
-        %e = index.mul %vec, %c4 : index
-        %xv = vector.load %in_view[%e] : view<512xf32> -> vector<4xf32>
-        %w4 = vector.extract %wbank[%j] : vector<[%nj]x4xf32> -> vector<4xf32>
-        %s = vector.fmaf %w4, %xv, %a : vector<4xf32>
-        scf.yield %s : vector<4xf32>
-      }
-      %lane_sum = vector.reduce<addf> %acc, %f0 : vector<4xf32>, f32
-      %r = kernel.subgroup.reduce<addf> %lane_sum {cluster_size = 4} : f32
+      %r = func.call @inkling_ctrl_dot_accumulate(%x_base, %four, %x, %c0, %nj, %c1, %zero4, %c4, %kl, %wbank, %f0) : (index, offset, buffer, index, index, index, vector<4xf32>, index, index, vector<[%nj]x4xf32>, f32) -> (f32)
       scf.yield %r : f32
     } else {
-      %in_bytes = index.scale %l_base, %four : index, offset -> offset
-      %in_view = buffer.view %lds[%in_bytes] : buffer -> view<512xf32>
-      %acc = scf.for %j = [%c0 to %nj step %c1](%a = %zero4 : vector<4xf32>) -> (vector<4xf32>) unroll {
-        %vec = index.madd %j, %c4, %kl : index
-        %e = index.mul %vec, %c4 : index
-        %xv = vector.load %in_view[%e] : view<512xf32> -> vector<4xf32>
-        %w4 = vector.extract %wbank[%j] : vector<[%nj]x4xf32> -> vector<4xf32>
-        %s = vector.fmaf %w4, %xv, %a : vector<4xf32>
-        scf.yield %s : vector<4xf32>
-      }
-      %lane_sum = vector.reduce<addf> %acc, %f0 : vector<4xf32>, f32
-      %r = kernel.subgroup.reduce<addf> %lane_sum {cluster_size = 4} : f32
+      %r = func.call @inkling_ctrl_dot_accumulate(%l_base, %four, %lds, %c0, %nj, %c1, %zero4, %c4, %kl, %wbank, %f0) : (index, offset, buffer, index, index, index, vector<4xf32>, index, index, vector<[%nj]x4xf32>, f32) -> (f32)
       scf.yield %r : f32
     }
     %writer0 = index.cmp eq, %kl, %c0 : index
@@ -831,4 +708,86 @@ kernel.def export("inkling_mix_norm") @inkling_mix_norm(%cap: index, %nc: index)
     vector.store %z2, %ov[%e2] : vector<4xf32>, view<2304xf32>
   }
   kernel.return
+}
+
+// Motifs extracted by loom-reduce.
+
+// Motif extracted by loom-reduce from 2 copies (26 ops each).
+func.def inline @inkling_ctrl_load_row_inverses(%x_col: index, %cap_in: index, %token: index, %m_col: index, %rinv_x: buffer, %rinv_m: buffer, %full: index, %chunk: index, %embd: index, %c: index, %c0: index, %c1: index, %f0: f32, %c64: index, %o: index, %part: buffer) -> (index, f32) {
+  %rx_i0 = index.madd %x_col, %cap_in, %token : index
+  %rm_i0 = index.madd %m_col, %cap_in, %token : index
+  %rx_i = index.assume %rx_i0 [range(%rx_i0, 0, 2147483640)] : index
+  %rm_i = index.assume %rm_i0 [range(%rm_i0, 0, 2147483640)] : index
+  %rx = func.call @inkling_ctrl_f32(%rinv_x, %rx_i) : (buffer, index) -> (f32)
+  %rm = func.call @inkling_ctrl_f32(%rinv_m, %rm_i) : (buffer, index) -> (f32)
+  %kcs = index.div %full, %chunk : index
+  %chunk_x = index.div %embd, %chunk : index
+  %pc = index.madd %c, %cap_in, %token : index
+  %pk0 = index.mul %pc, %kcs : index
+  %zx = scf.for %k = [%c0 to %chunk_x step %c1](%a = %f0 : f32) -> (f32) unroll {
+    %pk = index.add %pk0, %k : index
+    %pe0 = index.madd %pk, %c64, %o : index
+    %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
+    %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
+    %s = scalar.addf %a, %p : f32
+    scf.yield %s : f32
+  }
+  %zm = scf.for %k = [%chunk_x to %kcs step %c1](%a = %f0 : f32) -> (f32) unroll {
+    %pk = index.add %pk0, %k : index
+    %pe0 = index.madd %pk, %c64, %o : index
+    %pe = index.assume %pe0 [range(%pe0, 0, 2147483640)] : index
+    %p = func.call @inkling_ctrl_f32(%part, %pe) : (buffer, index) -> (f32)
+    %s = scalar.addf %a, %p : f32
+    scf.yield %s : f32
+  }
+  %zx_s = scalar.mulf %zx, %rx : f32
+  %z_val = scalar.fmaf %zm, %rm, %zx_s : f32
+  func.return %pc, %z_val : index, f32
+}
+
+// Motif extracted by loom-reduce from 3 copies (11 ops each).
+func.def inline @inkling_ctrl_dot_accumulate(%in_base: index, %four: offset, %src: buffer, %c0: index, %nj: index, %c1: index, %zero4: vector<4xf32>, %c4: index, %kl: index, %bank: vector<[%nj]x4xf32>, %f0: f32) -> (f32) {
+  %in_bytes = index.scale %in_base, %four : index, offset -> offset
+  %in_view = buffer.view %src[%in_bytes] : buffer -> view<512xf32>
+  %acc = scf.for %j = [%c0 to %nj step %c1](%a = %zero4 : vector<4xf32>) -> (vector<4xf32>) unroll {
+    %vec = index.madd %j, %c4, %kl : index
+    %e = index.mul %vec, %c4 : index
+    %xv = vector.load %in_view[%e] : view<512xf32> -> vector<4xf32>
+    %w4 = vector.extract %bank[%j] : vector<[%nj]x4xf32> -> vector<4xf32>
+    %s = vector.fmaf %w4, %xv, %a : vector<4xf32>
+    scf.yield %s : vector<4xf32>
+  }
+  %lane = vector.reduce<addf> %acc, %f0 : vector<4xf32>, f32
+  %sum = kernel.subgroup.reduce<addf> %lane {cluster_size = 4} : f32
+  func.return %sum : f32
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_ctrl_lane_coords(%tid: index, %c4: index, %embd: index, %chunk: index, %kc: index, %c: index, %x_col_step: index, %x_col0: index, %m_col0: index) -> (index, index, index, i1, index, index, index, index) {
+  %row = index.div %tid, %c4 : index
+  %kl = index.rem %tid, %c4 : index
+  %chunk_x = index.div %embd, %chunk : index
+  %in_x = index.cmp ult, %kc, %chunk_x : index
+  %x_col = index.madd %c, %x_col_step, %x_col0 : index
+  %m_col = index.add %m_col0, %c : index
+  %chunk_start = index.mul %kc, %chunk : index
+  %m_start = index.sub %chunk_start, %embd : index
+  func.return %row, %kl, %chunk_x, %in_x, %x_col, %m_col, %chunk_start, %m_start : index, index, index, i1, index, index, index, index
+}
+
+// Motif extracted by loom-reduce from 2 copies (8 ops each).
+func.def inline @inkling_ctrl_load_xm_if(%ok0: i1, %x: buffer, %m: buffer, %t0: index, %o: index, %x_col: index, %m_col: index, %col_stride: index, %f0: f32, %ok1: i1, %t1: index) -> (f32, f32, f32, f32) {
+  %x0, %m0 = scf.if %ok0 -> (f32, f32) {
+    %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t0, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
+    scf.yield %a, %b : f32, f32
+  } else {
+    scf.yield %f0, %f0 : f32, f32
+  }
+  %x1, %m1 = scf.if %ok1 -> (f32, f32) {
+    %a, %b = func.call @inkling_ctrl_xm(%x, %m, %t1, %o, %x_col, %m_col, %col_stride) : (buffer, buffer, index, index, index, index, index) -> (f32, f32)
+    scf.yield %a, %b : f32, f32
+  } else {
+    scf.yield %f0, %f0 : f32, f32
+  }
+  func.return %x0, %m0, %x1, %m1 : f32, f32, f32, f32
 }
