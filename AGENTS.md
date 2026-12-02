@@ -27,6 +27,16 @@ docs/              start with HANDOFF.md
 The single-card program it was derived from is on the `upstream` branch:
 `git diff upstream main -- program`.
 
+## Task tracking
+
+This project uses beads-rs (`bd`) as the system of record for plans, tasks
+and findings. Before substantial work, create the epic and its child tasks with
+acceptance criteria; record every finding — including refutations — in the bead
+it belongs to, with file:line citations and the arithmetic behind any performance
+claim; close a bead with the number or citation that settled it. The database
+lives in `.beads/` (issues are exported to a shared store); run `bd list` /
+`bd show <id>` to inspect it.
+
 ## Rules that are not negotiable
 
 **Nothing** written into this or any repo — code, comments, commit messages, PR

@@ -46,7 +46,7 @@ Resident weights 12.26 GiB/card against 18.70 GiB on one card. Correct at 1, 2,
 4, 6, 8 and 12 concurrent streams.
 
 **Read those ratios with suspicion.** The one-card baseline has drifted *down*
-across runs — 105 → 102.5 → 99.9 tok/s and 4,880 → 4,313 → 3,852 pps — so every
+across runs — 105 → 102.5 → 99.9 → **97.2** tok/s and 4,880 → 4,313 → 3,852 pps — so every
 ratio is inflating on a shrinking denominator. Nobody has explained the drift.
 **Compare two-card absolutes** and say so when you do.
 
@@ -166,10 +166,21 @@ Three divergent clones previously caused a 151-line clobber.
 | `n4-rotation` | four-card ring reduce — **unbuilt, untested** |
 | `ab-rendezvous-probe` | throwaway rendezvous-pricing probe |
 | `logits-exchange` | split output head + logits exchange (see §6) |
+| `no-exchange-budget` | reduce removed (`e3abbbf`) + `harness/budget.sh` — **an instrument, serves garbage** |
 
 `program/` is the **source of record**. Edit those files directly. **Never write
 a patch script** — that approach was retired; the chain of 35 scripts is in git
 history and in `/home/nexus/tp/archive`.
+
+`package/` holds the rest of the served package: `weights.loom`, `model.json`,
+`llm_config.json`, `model.json.lock`. These were hand-edited for the split and
+lived on exactly one machine until they were versioned. `weights.loom` matters
+most — it independently derives the output head's row slice and calls
+`@declare_contiguous`, and the runtime requires that capture to cover the
+reflected parameter exactly, so head residency cannot change without editing it.
+`tokenizer.json` is deliberately excluded as upstream checkpoint data.
+**`rebuild.sh` still installs `program/` only**, so the host's copies of these
+four remain authoritative at runtime — closing that is open work.
 
 See the split as a branch diff:
 
@@ -283,7 +294,11 @@ number from a binary carrying scratch instrumentation.
 
 | claim | measurement |
 |---|---|
-| Decode 1.85× via the output head | head buys 0.5 ms of an 8.58 ms step; **~3.6 ms is the 96-reduce chain** |
+| Decode 1.85× via the output head | head buys 0.427 ms of the step; the rest is not the head |
+| The residual is ~3.6 ms | **1.974 ms** by per-stage budget; 3.6 came from dividing total bytes by total step time |
+| Half-grid bandwidth loss causes it | the byte-carrying stages split **1.87×** (QKV) and **1.85×** (experts) |
+| ~696 hook commands at ~1.5 µs = 1.0–1.8 ms | the **whole** floor incl. the 200,058-row head is 1.141 ms; ≤0.4 µs each |
+| The link asymmetry is read-vs-write | **both** benchmark arms are pushes (`peer_bandwidth_benchmark.cc:308-320`, `:76`, `:82`) |
 | SDMA beats the shader copy | **0.99×** at 16 MiB, both engines, same binary |
 | PCIe topology explains the ceiling | switch-local pair measured 2–4% **slower** |
 | VM passthrough caused the residual | two-card decode identical on VM and bare metal (8.85 ms) |
@@ -327,20 +342,82 @@ predecessor's pool, so writing there is already a cross-card write and no
 service change is needed. The prize is bracketed: the local-read arm measured
 9.11 ms/token against 9.42 shipped.
 
-**Settle first, cheaply:** whether the benchmark's `0->1` and `1->0` arms are
-*both* pushes. If so the asymmetry is directional, not read-vs-write, and the
-design rests on the non-posted-read argument alone.
+**Settled, and it cost this section its evidence.** Both arms *are* pushes.
+`OneWay(queue_index, src, dst)` issues `copy_linear` on `queues_[queue_index]`
+(`peer_bandwidth_benchmark.cc:308-320`) and the sweep fills its columns at `:76`
+with `OneWay(0,a,b)` and `:82` with `OneWay(1,b,c)` — dev0 writing into dev1, then
+dev1 writing into dev0. So the asymmetry is **directional between the cards**, not
+read-versus-write, and the table above does not support the non-posted-read
+argument. What survives independently: PCIe reads are genuinely non-posted and the
+accumulate does read from the peer, and the local-read arm brackets the prize at
+9.11 against 9.42 ms/token — **~0.3 ms/token, not a doubling**. Dropped to P1,
+behind the budget. Unexplained: why one card's push direction is half the other's.
+Both paths are seven PCIe hops but hang off different root ports (`60:01.1`
+against `00:01.1`), so fabric or IO-die routing is the suspicion, not a finding. An
+asymmetric all-reduce cannot exploit it anyway — symmetric transfers are
+concurrent, so wall time is the slow direction.
 
-### b. The residual — build the budget before patching
+### b. The residual — MEASURED, and smaller than claimed
 
-With the exchange removed entirely, two cards reach **363 GB/s** against one
-card's **423 GB/s** on identical kernels. Four hypotheses have measured exactly
-zero. **Build a per-stage budget** (TP=2-no-exchange vs N=1, every stage timed)
-before touching anything else. Note `rebuild.sh` no longer supports a
-`SKIP_REDUCE` arm — that needs a branch with the reduce removed.
+The per-stage budget exists (`harness/budget.sh`, branch `no-exchange-budget`,
+reduce removed at commit `e3abbbf`). It is built on `@inkling.stop_after`
+(`dispatch/layer.loom:49`), which truncates a visit at any of its 15 hooks in all
+48 visits with every fixed cost still standing. Three passes reproduced every
+point within 1.4%.
 
-Candidate still standing: a fixed per-step cost that does not shard — ~696 hook
-commands at ~1.5 µs is 1.0–1.8 ms.
+ms/token, decode, single stream, rows=8, head whole:
+
+| stage (hooks) | N=1 | TP2 no-exch | ratio | deficit |
+|---|---|---|---|---|
+| floor: embed + head + sample + host | 1.141 | 1.290 | **0.88×** | +0.720 |
+| mix_attn (0) | 0.265 | 0.280 | **0.95×** | +0.148 |
+| mix_msg + ctrl_qkv (1–2) | 0.374 | 0.359 | **1.04×** | +0.172 |
+| norm_in (3) | 0.124 | 0.074 | 1.68× | +0.012 |
+| QKV projection (4) | 1.859 | 0.992 | 1.87× | +0.062 |
+| attn_prep + attn (5–6) | 0.844 | 0.605 | **1.40×** | +0.183 |
+| oproj + post_attn (7–8) | 0.699 | 0.506 | **1.38×** | +0.156 |
+| mix_ffn + ctrl_ffn (9–10) | 0.511 | 0.517 | **0.99×** | +0.262 |
+| norm_ffn + router (11–12) | 0.197 | 0.185 | **1.06×** | +0.086 |
+| experts + post_ffn (13–14) | 4.275 | 2.310 | 1.85× | +0.173 |
+| **total** | **10.289** | **7.118** | **1.45×** | **+1.974** |
+
+`deficit = TP2 − N1/2`.
+
+**The residual is 1.97 ms, not the 3.6 ms this document previously claimed, and
+the framing that produced 3.6 was wrong.** 363-vs-423 GB/s is total bytes over
+*total* step time, and ~2.5 ms of that step reads almost no weight bytes or is
+whole on both cards. That is why six hypotheses measured zero: they were
+explanations for an artifact of the denominator.
+
+**The byte-carrying stages already split.** QKV 1.87×, experts 1.85× — 60% of the
+step at 93% of a perfect split. The half-grid bandwidth story is dead.
+
+**The deficit is work that does not shard.** The floor runs 0.88× — it gets
+*slower* — and is +0.720 ms, 37% of the residual. Mixing and loop control sit at
+0.95–1.06×, flat.
+
+**Largest addressable item, already written: the output head split.** A third arm
+with `sampling_decomposable` on drops the floor 1.279 → **0.873** and the step
+7.119 → **6.692** — a measured **0.427 ms/token per card** for one descriptor
+key. It follows that the head is ≥0.81 ms of the 1.141 ms floor, so
+`TP_DESIGN.md:218` is **mislabelled**: its "1.124 ms fixed host cost … needs no
+multi-card anything" is three-quarters a GEMV that TP already splits. True
+invariant host+dispatch is ~0.3 ms.
+
+**Ceiling.** With the head split and a free exchange, two cards land ~6.69
+against 10.148 = **1.52×**. The remaining ~1.35 ms is loop-controller and mixing
+work, 1.341 ms at two cards, and `ld9.43.10` proved it unsplittable. **Decode
+1.85× is not reachable by splitting this step further.**
+
+Limits of the instrument: `stop_after=14` is refused ("stage parameter counts
+differ"), so experts and post_ffn are one row; points were restricted to a set
+monotonic in both arms (0,1,3,4,5,7,9,11,13,99), costing five stage separations.
+`command.timestamp` (`ops/command/ops.h:222`) is real, lowered and unused — it
+would avoid the A/B subtraction but needs a readback path.
+
+**One arm is missing:** nothing measured TP2 *with* the exchange under this same
+protocol, so the reduce chain's true cost cannot be had by subtraction without
+mixing regimes.
 
 ### c. `weights.loom` is not in the repo — P0 bug
 
