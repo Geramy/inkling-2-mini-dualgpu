@@ -12,7 +12,7 @@ if [ -n "$PROG" ]; then
 fi
 python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"
 IFS=, read -r _ G1 <<< "$GPUS"
-ARGS="--devices=$D/devices.json --model=$D/deploy-s0.json"
+ARGS="--devices=$D/devices.json --model=$D/deploy-s0.json ${SERVE_FLAGS:-}"
 [ -n "${G1:-}" ] && ARGS="$ARGS --model=$D/deploy-s1.json"
 nohup setsid "$BIN" $ARGS --listen=127.0.0.1:$PORT > "$D/server.log" 2>&1 < /dev/null &
 SP=$!
