@@ -6,6 +6,11 @@ run, what is proven, what is refuted, and what to do next.
 Written 2026-12-01. Every number here came from a run on the machine described
 below; where something is derived rather than measured it says so.
 
+**This is the orientation document.** `HANDOFF-detail.md` beside it is the
+long-form measurement log kept during the work — far more detail on individual
+experiments, arms and dead ends. Read this to get working; read that to find out
+whether a specific thing was already tried.
+
 ---
 
 ## 1. What this is
