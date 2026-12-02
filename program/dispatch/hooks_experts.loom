@@ -64,10 +64,12 @@ func.decl pure @inkling_expert_wtype(%layer: index) -> (index)
 
 target.decl @inkling_rdna3
 
+target.decl @inkling_rdna4
+
 // Subgroup size of the decode down kernel (docs/OPT_W64.md).
 template.decl @inkling.tune.experts.down_wave() -> (index)
 
-template.def<@inkling.tune.experts.down_wave> priority(-1) @inkling_experts_down_wave_default() -> (index) {
+template.def<@inkling.tune.experts.down_wave> target(@inkling_rdna4) @inkling_experts_down_wave_gfx1201() -> (index) {
   %value = index.constant 32 : index
   template.return %value : index
 }

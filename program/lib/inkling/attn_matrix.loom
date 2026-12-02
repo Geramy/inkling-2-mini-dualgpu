@@ -1,11 +1,13 @@
 // F16 16x16 matrix tiles for the attention kernels. Adapted from the MIT licensed hrx-loom-library motif/tensor/matrix.loom.
-// The RDNA3 operand carrier is replicated (16 elements); other targets use compact operands (256 / subgroup size).
+// The RDNA3 operand carrier is replicated (16 elements); RDNA4 uses compact operands (256 / subgroup size).
 
 target.decl @inkling_attn_rdna3
 
+target.decl @inkling_attn_rdna4
+
 template.decl @inkling.attn.mma.operand_elements() -> (index)
 
-template.def<@inkling.attn.mma.operand_elements> @inkling_attn_mma_operand_elements() -> (index) {
+template.def<@inkling.attn.mma.operand_elements> target(@inkling_attn_rdna4) priority(1) @inkling_attn_mma_operand_elements_rdna4() -> (index) {
   %tile_elements = index.constant 256 : index
   %subgroup_size = target.subgroup.size : index
   %elements = index.div %tile_elements, %subgroup_size : index

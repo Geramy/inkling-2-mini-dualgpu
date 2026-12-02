@@ -31,15 +31,6 @@ target.decl @inkling_rdna4
 // Smallest decode split in 64-key blocks. The kernels raise it so that a visit has at most 64 splits (docs/OPT_D4.md).
 template.decl @inkling.tune.attn.split_blocks(%context: index, %global: index) -> (index)
 
-template.def<@inkling.tune.attn.split_blocks> priority(-1) @inkling_attn_split_blocks_default(%context: index, %global: index) -> (index) {
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c4 = index.constant 4 : index
-  %is_global = index.cmp ne, %global, %c0 : index
-  %value = scf.select %is_global, %c4, %c1 : index
-  template.return %value : index
-}
-
 template.def<@inkling.tune.attn.split_blocks> target(@inkling_rdna3) @inkling_attn_split_blocks_gfx1151(%context: index, %global: index) -> (index) {
   %value = index.constant 1 : index
   template.return %value : index

@@ -2,6 +2,8 @@
 
 target.decl @inkling_dense_gfx11
 
+target.decl @inkling_dense_gfx12
+
 template.decl @inkling.dense.f16.bits_f32(%bits: i16) -> (f32)
 
 template.decl @inkling.dense.mem.half(%weight: buffer, %span: index, %index: index) -> (i16)
@@ -81,7 +83,7 @@ template.def<@inkling.dense.q8_0.decode32_f16> device target(@inkling_dense_gfx1
   template.return %v0, %v1, %v2, %v3 : vector<8xf16>, vector<8xf16>, vector<8xf16>, vector<8xf16>
 }
 
-template.def<@inkling.dense.q8_0.decode32_f16> device priority(1) @inkling_dense_q8_0_decode32_f16(%d_bits: i16, %q0: vector<8xi16>, %q1: vector<8xi16>) -> (vector<8xf16>, vector<8xf16>, vector<8xf16>, vector<8xf16>) {
+template.def<@inkling.dense.q8_0.decode32_f16> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_q8_0_decode32_f16_gfx12(%d_bits: i16, %q0: vector<8xi16>, %q1: vector<8xi16>) -> (vector<8xf16>, vector<8xf16>, vector<8xf16>, vector<8xf16>) {
   %q0_low = vector.slice %q0[0] : vector<8xi16> -> vector<4xi16>
   %q0_high = vector.slice %q0[4] : vector<8xi16> -> vector<4xi16>
   %q1_low = vector.slice %q1[0] : vector<8xi16> -> vector<4xi16>

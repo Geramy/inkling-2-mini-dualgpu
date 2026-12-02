@@ -1,1 +1,3 @@
 amdgpu.target<gfx11-generic> @inkling_attn_rdna3
+
+amdgpu.target<gfx12-generic> @inkling_attn_rdna4
