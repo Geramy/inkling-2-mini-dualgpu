@@ -4,6 +4,8 @@
 hardware, the directory map, how to build, how to run, what is already proven,
 what has been refuted, the ranked open work, and the traps.
 
+To turn the server on or off, see [`docs/SERVICE.md`](docs/SERVICE.md).
+
 Then [`docs/HANDOFF-detail.md`](docs/HANDOFF-detail.md) — the long-form
 measurement log — to check whether a specific experiment was already tried. Note
 it describes a retired patch-script workflow and paths on a deleted VM, so its
