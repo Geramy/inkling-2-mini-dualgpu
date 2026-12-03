@@ -310,9 +310,9 @@ func.def public inline @inkling_peer_await(%flags: buffer, %shard: index, %shard
       // running the remainder out. The counted form this replaces had no
       // break, which made %limit a cost paid on every gate rather than a
       // deadline reached only when a peer failed to arrive.
-      %final_i, %last = scf.while(%i = %c0 : index) -> (index, i32) {
+      %final_i, %settled = scf.while(%i = %c0 : index) -> (index, i32) {
         %under = index.cmp ult, %i, %limit : index
-        %seen = view.atomic.load %slot[0] {ordering = relaxed, scope = system} : view<1xi32> -> i32
+        %seen = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
         %delta = scalar.subi %seen, %target : i32
         %behind = scalar.cmpi slt, %delta, %zero32 : i32
         %more = scalar.andi %under, %behind : i1
@@ -321,12 +321,6 @@ func.def public inline @inkling_peer_await(%flags: buffer, %shard: index, %shard
         %next = index.add %visited, %c1 : index
         scf.yield %next : index
       }
-      // One acquire for the whole wait. The counters are monotone releases, so
-      // observing any value at or past %target orders this card after
-      // everything the peer published at or before it. Unconditional because a
-      // non-relaxed atomic load carries LOOM_TRAIT_MEMORY_FENCE and so is not
-      // sunk into the branch below.
-      %settled = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
       %polls32 = index.cast %final_i : index to i32
       func.call @inkling_peer_note(%flags, %shard, %w_polls, %polls32) : (buffer, index, index, i32)
       // The counter only reaches the limit when the condition kept finding the
@@ -396,6 +390,7 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %step_word = index.constant 22 : index
   %digest_word = index.constant 16 : index
   %spans_word = index.constant 17 : index
+  %c0_offset = index.constant 0 : offset
   %mine_origin = func.call @inkling_peer_slot(%flags, %shard, %published_word) : (buffer, index, index) -> (offset)
   %mine = buffer.view %flags[%mine_origin] : buffer -> view<1xi32>
   %c4 = index.constant 4 : index
@@ -411,7 +406,9 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
     // Published BEFORE the release store that raises PUBLISHED, so that one
     // store advertises the digest and the partial together and a peer that has
     // observed the counter has observed both.
-    %digest, %live_spans = func.call @inkling_peer_plan_digest(%spans) : (buffer) -> (i32, i32)
+    %header = buffer.view %spans[%c0_offset] : buffer -> view<4xi32>
+    %live_spans = view.load %header[0] : view<4xi32> -> i32
+    %digest = view.load %header[2] : view<4xi32> -> i32
     func.call @inkling_peer_note(%flags, %shard, %digest_word, %digest) : (buffer, index, index, i32)
     func.call @inkling_peer_note(%flags, %shard, %spans_word, %live_spans) : (buffer, index, index, i32)
     %previous = view.atomic.rmw<addi> %one32, %mine[0] {ordering = release, scope = system} : i32, view<1xi32> -> i32
@@ -434,7 +431,11 @@ kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %published: buffer, %base: offset) {
+  %c0 = index.constant 0 : index
   %c4 = index.constant 4 : offset
+  %c8i = index.constant 8 : index
+  %c16 = index.constant 16 : offset
+  %c32 = index.constant 32 : offset
   %threads = index.constant 256 : index
   %hidden = config.get @inkling.hidden : index
   %row = kernel.workgroup.id<x> : index
@@ -444,7 +445,22 @@ kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %pub_row_bytes = index.scale %hidden, %c2 : index, offset -> offset
   %pub_row_origin = index.scale %row, %pub_row_bytes : index, offset -> offset
-  scf.for %w = [%lane to %hidden step %threads] {
+  %vectors = index.div %hidden, %c8i : index
+  %whole = index.mul %vectors, %c8i : index
+  scf.for %v = [%lane to %vectors step %threads] {
+    %byte = index.scale %v, %c32 : index, offset -> offset
+    %at = index.add %row_origin, %byte : offset
+    %from = buffer.view %partial[%at] : buffer -> view<8xf32>
+    %pub_byte = index.scale %v, %c16 : index, offset -> offset
+    %pub_off = index.add %pub_row_origin, %pub_byte : offset
+    %pub_at = index.add %pub_off, %base : offset
+    %to = buffer.view %published[%pub_at] : buffer -> view<8xbf16>
+    %wide = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
+    %narrow = vector.fptrunc %wide : vector<8xf32> to vector<8xbf16>
+    vector.store %narrow, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xbf16>, view<8xbf16>
+  }
+  %tail = index.add %whole, %lane : index
+  scf.for %w = [%tail to %hidden step %threads] {
     %byte = index.scale %w, %c4 : index, offset -> offset
     %at = index.add %row_origin, %byte : offset
     %from = buffer.view %partial[%at] : buffer -> view<1xf32>
@@ -595,5 +611,24 @@ command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index)
   kernel.launch @inkling_peer_copy[%cap](%partial, %peer_out, %base) : [index](buffer, buffer, offset)
   kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
   kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_in, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
+  command.return
+}
+
+// Folds the plan once a step into the span table's spare header word 2, so the
+// gate at each of the step's 96 reduce points republishes a word instead of
+// refolding every span.
+kernel.def export("inkling_peer_digest") @inkling_peer_digest() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%spans: buffer) {
+  %origin = index.constant 0 : offset
+  %digest, %live_spans = func.call @inkling_peer_plan_digest(%spans) : (buffer) -> (i32, i32)
+  %header = buffer.view %spans[%origin] : buffer -> view<4xi32>
+  view.store %digest, %header[2] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def public target(@inkling_execution) @inkling_peer_plan() launch(%spans: buffer) {
+  kernel.launch @inkling_peer_digest(%spans) : (buffer)
   command.return
 }
