@@ -46,13 +46,20 @@ func.def public inline @inkling_experts_route_groups(%n: index, %live_tokens: in
   %tile_less = scalar.subi %tile_word, %one : i32
   %rounded = scalar.addi %population, %tile_less : i32
   %tiles = scalar.divui %rounded, %tile_word : i32
-  %first = kernel.workgroup.scan<addi> %tiles {direction = forward, mode = exclusive} : i32
+  %several = scalar.cmpi ugt, %population, %one : i32
+  %shared_tiles = scf.select %several, %tiles, %zero : i32
+  %single_tiles = scalar.subi %tiles, %shared_tiles : i32
+  %first_shared = kernel.workgroup.scan<addi> %shared_tiles {direction = forward, mode = exclusive} : i32
+  %first_single = kernel.workgroup.scan<addi> %single_tiles {direction = forward, mode = exclusive} : i32
+  %shared_total = kernel.workgroup.reduce<addi> %shared_tiles : i32
+  %all_total = kernel.workgroup.reduce<addi> %tiles : i32
+  %single_start = scalar.addi %first_single, %shared_total : i32
+  %first = scf.select %several, %first_shared, %single_start : i32
   view.store %first, %offsets[%tid] : i32, view<128xi32>
-  %last = index.constant 127 : index
-  %is_last = index.cmp eq, %tid, %last : index
-  scf.if %is_last {
-    %total = scalar.addi %first, %tiles : i32
-    view.store %total, %header[0] : i32, view<1xi32>
+  %c0_t = index.constant 0 : index
+  %is_lead = index.cmp eq, %tid, %c0_t : index
+  scf.if %is_lead {
+    view.store %all_total, %header[0] : i32, view<1xi32>
   }
   %first_index = index.cast %first : i32 to index
   %tiles_index = index.cast %tiles : i32 to index

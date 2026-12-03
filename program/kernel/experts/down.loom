@@ -18,6 +18,8 @@ config.decl @inkling.dn_unit_first : %value: index where [range(%value, 0, 68)]
 
 template.decl @inkling.tune.experts.down_read_ahead() -> (index)
 
+template.decl @inkling.tune.experts.down_shared_read_ahead() -> (index)
+
 kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
   %c1 = index.constant 1 : index
   %c144 = index.constant 144 : index
@@ -86,6 +88,9 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
     %slice_end = index.add %slice_first, %slice_units : index
     %slice_last = index.sub %slice_end, %c1 : index
     // Fast path: NVFP4 and one live route. The loop keeps read_ahead units of loads in flight; 0 selects the hand-scheduled loop that issues the next unit before decoding the current one. The sums have the same order as in the generic loop.
+    %zero_f = scalar.constant 0.0 : f32
+    %read_ahead = template.apply<@inkling.tune.experts.down_read_ahead>() : () -> (index)
+    %hand = index.cmp eq, %read_ahead, %c0 : index
     %tag = index.madd %wtype, %c16, %live : index
     %fast = index.cmp eq, %tag, %c1 : index
     %acc = scf.if %fast -> (vector<8xf32>) {
@@ -93,9 +98,6 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
       %route_f_raw = index.cast %route_f32 : i32 to index
       %route_f = index.assume %route_f_raw [ge(%route_f_raw, 0), lt(%route_f_raw, %routes)] : index
       %cN = index.assume %iters [ge(%iters, 1), le(%iters, 9)] : index
-      %zero_f = scalar.constant 0.0 : f32
-      %read_ahead = template.apply<@inkling.tune.experts.down_read_ahead>() : () -> (index)
-      %hand = index.cmp eq, %read_ahead, %c0 : index
       %fa = scf.if %hand -> (f32) {
         %cG = index.constant 1 : index
         %cLast = index.sub %cN, %c1 : index
@@ -143,36 +145,77 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
       %fa8 = vector.insert %fa into %zero8[0] : f32, vector<8xf32>
       scf.yield %fa8 : vector<8xf32>
     } else {
-      %nacc = scf.for %i = [%c0 to %iters step %c1](%a = %zero8 : vector<8xf32>) -> (vector<8xf32>) {
-        %i8 = index.mul %i, %c8 : index
-        %off = index.add %i8, %lr : index
-        %raw = index.add %slice_first, %off : index
-        %unit = index.min %raw, %slice_last : index
-        %holds = index.cmp ult, %off, %slice_units : index
-        %unit_w = index.sub %unit, %dn_unit0 : index
-        %codes, %scale = func.call @inkling_experts_unit_load(%wtype, %w, %w_byte, %dn_units, %unit_w) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
-        %elem_raw = index.mul %unit, %c16 : index
-        %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 1136)] : index
-        %next = scf.for %t = [%c0 to %c8 step %c1](%v = %a : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
-          %live_route = index.cmp ult, %t, %live : index
-          %active = scalar.andi %live_route, %holds : i1
-          %prior = vector.extract %v[%t] : vector<8xf32> -> f32
-          %updated = scf.if %active -> (f32) {
-            %field = index.add %t, %c2 : index
-            %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
-            %route_raw = index.cast %route32 : i32 to index
-            %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
-            %xr = vector.load %av[%route, %elem0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
-            %d = func.call @inkling_unit_dot(%codes, %xr, %scale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-            %s = scalar.addf %prior, %d : f32
-            scf.yield %s : f32
-          } else {
-            scf.yield %prior : f32
+      // NVFP4 records with several routes read ahead too; a unit's dots join the route sums after the unit, in the same order as the loop below.
+      %nvfp4 = index.cmp eq, %wtype, %c0 : index
+      %shared_ahead = template.apply<@inkling.tune.experts.down_shared_read_ahead>() : () -> (index)
+      %reads_ahead = index.cmp ugt, %shared_ahead, %c0 : index
+      %fp4_ahead = scalar.andi %nvfp4, %reads_ahead : i1
+      %nacc = scf.if %fp4_ahead -> (vector<8xf32>) {
+        %pacc = scf.for %i = [%c0 to %iters step %c1](%a = %zero8 : vector<8xf32>) -> (vector<8xf32>) pipeline(%shared_ahead) {
+          %i8 = index.mul %i, %c8 : index
+          %off = index.add %i8, %lr : index
+          %raw = index.add %slice_first, %off : index
+          %unit = index.min %raw, %slice_last : index
+          %holds = index.cmp ult, %off, %slice_units : index
+          %unit_w = index.sub %unit, %dn_unit0 : index
+          %wa, %wb, %wc = func.call @inkling_nvfp4_unit_raw(%w, %w_byte, %dn_units, %unit_w) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %codes, %scale = func.call @inkling_nvfp4_unit_decode(%wa, %wb, %wc, %unit_w) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %elem_raw = index.mul %unit, %c16 : index
+          %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 1136)] : index
+          %dv = scf.for %t = [%c0 to %c8 step %c1](%v = %zero8 : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
+            %live_route = index.cmp ult, %t, %live : index
+            %active = scalar.andi %live_route, %holds : i1
+            %dt = scf.if %active -> (f32) {
+              %field = index.add %t, %c2 : index
+              %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
+              %route_raw = index.cast %route32 : i32 to index
+              %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+              %xr = vector.load %av[%route, %elem0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
+              %d = func.call @inkling_unit_dot(%codes, %xr, %scale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              scf.yield %d : f32
+            } else {
+              scf.yield %zero_f : f32
+            }
+            %v2 = vector.insert %dt into %v[%t] : f32, vector<8xf32>
+            scf.yield %v2 : vector<8xf32>
           }
-          %v2 = vector.insert %updated into %v[%t] : f32, vector<8xf32>
-          scf.yield %v2 : vector<8xf32>
+          %s = vector.addf %a, %dv : vector<8xf32>
+          scf.yield %s : vector<8xf32>
         }
-        scf.yield %next : vector<8xf32>
+        scf.yield %pacc : vector<8xf32>
+      } else {
+        %oacc = scf.for %i = [%c0 to %iters step %c1](%a = %zero8 : vector<8xf32>) -> (vector<8xf32>) {
+          %i8 = index.mul %i, %c8 : index
+          %off = index.add %i8, %lr : index
+          %raw = index.add %slice_first, %off : index
+          %unit = index.min %raw, %slice_last : index
+          %holds = index.cmp ult, %off, %slice_units : index
+          %unit_w = index.sub %unit, %dn_unit0 : index
+          %codes, %scale = func.call @inkling_experts_unit_load(%wtype, %w, %w_byte, %dn_units, %unit_w) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
+          %elem_raw = index.mul %unit, %c16 : index
+          %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 1136)] : index
+          %next = scf.for %t = [%c0 to %c8 step %c1](%v = %a : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
+            %live_route = index.cmp ult, %t, %live : index
+            %active = scalar.andi %live_route, %holds : i1
+            %prior = vector.extract %v[%t] : vector<8xf32> -> f32
+            %updated = scf.if %active -> (f32) {
+              %field = index.add %t, %c2 : index
+              %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
+              %route_raw = index.cast %route32 : i32 to index
+              %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+              %xr = vector.load %av[%route, %elem0] : view<[%routes]x[%c1152]xf16> -> vector<16xf16>
+              %d = func.call @inkling_unit_dot(%codes, %xr, %scale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              %s = scalar.addf %prior, %d : f32
+              scf.yield %s : f32
+            } else {
+              scf.yield %prior : f32
+            }
+            %v2 = vector.insert %updated into %v[%t] : f32, vector<8xf32>
+            scf.yield %v2 : vector<8xf32>
+          }
+          scf.yield %next : vector<8xf32>
+        }
+        scf.yield %oacc : vector<8xf32>
       }
       scf.yield %nacc : vector<8xf32>
     }

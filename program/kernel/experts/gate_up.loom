@@ -19,6 +19,8 @@ config.decl @inkling.expert_block_count : %value: index where [range(%value, 1, 
 
 template.decl @inkling.tune.experts.gate_up_read_ahead() -> (index)
 
+template.decl @inkling.tune.experts.gate_up_shared_read_ahead() -> (index)
+
 kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index) {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
@@ -89,6 +91,9 @@ kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index)
     %zero8 = vector.splatf 0.0 : vector<8xf32>
     %xv = buffer.view %x[%origin] : buffer -> view<[%n]x[%c2304]xf16>
     // Fast path: NVFP4 and one live route. The loop keeps read_ahead units of loads in flight; 0 selects the hand-scheduled loop that issues the next two units before decoding the current ones. The sums have the same order as in the generic loop.
+    %zero_f = scalar.constant 0.0 : f32
+    %read_ahead = template.apply<@inkling.tune.experts.gate_up_read_ahead>() : () -> (index)
+    %hand = index.cmp eq, %read_ahead, %c0 : index
     %tag = index.madd %wtype, %c16, %live : index
     %fast = index.cmp eq, %tag, %c1 : index
     %gacc, %uacc = scf.if %fast -> (vector<8xf32>, vector<8xf32>) {
@@ -97,9 +102,6 @@ kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index)
       %route_f = index.assume %route_f_raw [ge(%route_f_raw, 0), lt(%route_f_raw, %routes)] : index
       %token_f_raw = index.div %route_f, %c8 : index
       %token_f = index.assume %token_f_raw [ge(%token_f_raw, 0), lt(%token_f_raw, %n)] : index
-      %zero_f = scalar.constant 0.0 : f32
-      %read_ahead = template.apply<@inkling.tune.experts.gate_up_read_ahead>() : () -> (index)
-      %hand = index.cmp eq, %read_ahead, %c0 : index
       %fg, %fu = scf.if %hand -> (f32, f32) {
         %cN_last = index.constant 8 : index
         %cG = index.constant 2 : index
@@ -186,38 +188,81 @@ kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index)
       %fu8 = vector.insert %fu into %zero8[0] : f32, vector<8xf32>
       scf.yield %fg8, %fu8 : vector<8xf32>, vector<8xf32>
     } else {
-      %ngv, %nuv = scf.for %i = [%c0 to %c18 step %c1](%ga = %zero8 : vector<8xf32>, %ua = %zero8 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {
-        %i8 = index.mul %i, %c8 : index
-        %unit = index.add %i8, %lr : index
-        %gcodes, %gscale = func.call @inkling_experts_unit_load(%wtype, %w, %gate_byte, %c144, %unit) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
-        %ucodes, %uscale = func.call @inkling_experts_unit_load(%wtype, %w, %up_byte, %c144, %unit) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
-        %elem_raw = index.mul %unit, %c16 : index
-        %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 2288)] : index
-        %ng, %nu = scf.for %t = [%c0 to %c8 step %c1](%g = %ga : vector<8xf32>, %u = %ua : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll schedule(linear) {
-          %active = index.cmp ult, %t, %live : index
-          %pg = vector.extract %g[%t] : vector<8xf32> -> f32
-          %pu = vector.extract %u[%t] : vector<8xf32> -> f32
-          %rg, %ru = scf.if %active -> (f32, f32) {
-            %field = index.add %t, %c2 : index
-            %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
-            %route_raw = index.cast %route32 : i32 to index
-            %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
-            %token_raw = index.div %route, %c8 : index
-            %token = index.assume %token_raw [ge(%token_raw, 0), lt(%token_raw, %n)] : index
-            %xr = vector.load %xv[%token, %elem0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
-            %dg = func.call @inkling_unit_dot(%gcodes, %xr, %gscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-            %du = func.call @inkling_unit_dot(%ucodes, %xr, %uscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-            %sg = scalar.addf %pg, %dg : f32
-            %su = scalar.addf %pu, %du : f32
-            scf.yield %sg, %su : f32, f32
-          } else {
-            scf.yield %pg, %pu : f32, f32
+      // NVFP4 records with several routes read ahead too; a unit's dots join the route sums after the unit, in the same order as the loop below.
+      %nvfp4 = index.cmp eq, %wtype, %c0 : index
+      %shared_ahead = template.apply<@inkling.tune.experts.gate_up_shared_read_ahead>() : () -> (index)
+      %reads_ahead = index.cmp ugt, %shared_ahead, %c0 : index
+      %fp4_ahead = scalar.andi %nvfp4, %reads_ahead : i1
+      %ngv, %nuv = scf.if %fp4_ahead -> (vector<8xf32>, vector<8xf32>) {
+        %pgv, %puv = scf.for %i = [%c0 to %c18 step %c1](%ga = %zero8 : vector<8xf32>, %ua = %zero8 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) pipeline(%shared_ahead) {
+          %i8 = index.mul %i, %c8 : index
+          %unit = index.add %i8, %lr : index
+          %ga0, %gb0, %gc0 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %ua0, %ub0, %uc0 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %gcodes, %gscale = func.call @inkling_nvfp4_unit_decode(%ga0, %gb0, %gc0, %unit) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %ucodes, %uscale = func.call @inkling_nvfp4_unit_decode(%ua0, %ub0, %uc0, %unit) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %elem_raw = index.mul %unit, %c16 : index
+          %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 2288)] : index
+          %dgv, %duv = scf.for %t = [%c0 to %c8 step %c1](%g = %zero8 : vector<8xf32>, %u = %zero8 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll schedule(linear) {
+            %active = index.cmp ult, %t, %live : index
+            %rg, %ru = scf.if %active -> (f32, f32) {
+              %field = index.add %t, %c2 : index
+              %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
+              %route_raw = index.cast %route32 : i32 to index
+              %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+              %token_raw = index.div %route, %c8 : index
+              %token = index.assume %token_raw [ge(%token_raw, 0), lt(%token_raw, %n)] : index
+              %xr = vector.load %xv[%token, %elem0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+              %dg = func.call @inkling_unit_dot(%gcodes, %xr, %gscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              %du = func.call @inkling_unit_dot(%ucodes, %xr, %uscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              scf.yield %dg, %du : f32, f32
+            } else {
+              scf.yield %zero_f, %zero_f : f32, f32
+            }
+            %g2 = vector.insert %rg into %g[%t] : f32, vector<8xf32>
+            %u2 = vector.insert %ru into %u[%t] : f32, vector<8xf32>
+            scf.yield %g2, %u2 : vector<8xf32>, vector<8xf32>
           }
-          %g2 = vector.insert %rg into %g[%t] : f32, vector<8xf32>
-          %u2 = vector.insert %ru into %u[%t] : f32, vector<8xf32>
-          scf.yield %g2, %u2 : vector<8xf32>, vector<8xf32>
+          %sg = vector.addf %ga, %dgv : vector<8xf32>
+          %su = vector.addf %ua, %duv : vector<8xf32>
+          scf.yield %sg, %su : vector<8xf32>, vector<8xf32>
         }
-        scf.yield %ng, %nu : vector<8xf32>, vector<8xf32>
+        scf.yield %pgv, %puv : vector<8xf32>, vector<8xf32>
+      } else {
+        %ogv, %ouv = scf.for %i = [%c0 to %c18 step %c1](%ga = %zero8 : vector<8xf32>, %ua = %zero8 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {
+          %i8 = index.mul %i, %c8 : index
+          %unit = index.add %i8, %lr : index
+          %gcodes, %gscale = func.call @inkling_experts_unit_load(%wtype, %w, %gate_byte, %c144, %unit) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
+          %ucodes, %uscale = func.call @inkling_experts_unit_load(%wtype, %w, %up_byte, %c144, %unit) : (index, buffer, offset, index, index) -> (vector<16xf16>, f32)
+          %elem_raw = index.mul %unit, %c16 : index
+          %elem0 = index.assume %elem_raw [ge(%elem_raw, 0), le(%elem_raw, 2288)] : index
+          %ng, %nu = scf.for %t = [%c0 to %c8 step %c1](%g = %ga : vector<8xf32>, %u = %ua : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) unroll schedule(linear) {
+            %active = index.cmp ult, %t, %live : index
+            %pg = vector.extract %g[%t] : vector<8xf32> -> f32
+            %pu = vector.extract %u[%t] : vector<8xf32> -> f32
+            %rg, %ru = scf.if %active -> (f32, f32) {
+              %field = index.add %t, %c2 : index
+              %route32 = view.load %table[%rec, %field] : view<[%capacity]x34xi32> -> i32
+              %route_raw = index.cast %route32 : i32 to index
+              %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+              %token_raw = index.div %route, %c8 : index
+              %token = index.assume %token_raw [ge(%token_raw, 0), lt(%token_raw, %n)] : index
+              %xr = vector.load %xv[%token, %elem0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+              %dg = func.call @inkling_unit_dot(%gcodes, %xr, %gscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              %du = func.call @inkling_unit_dot(%ucodes, %xr, %uscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+              %sg = scalar.addf %pg, %dg : f32
+              %su = scalar.addf %pu, %du : f32
+              scf.yield %sg, %su : f32, f32
+            } else {
+              scf.yield %pg, %pu : f32, f32
+            }
+            %g2 = vector.insert %rg into %g[%t] : f32, vector<8xf32>
+            %u2 = vector.insert %ru into %u[%t] : f32, vector<8xf32>
+            scf.yield %g2, %u2 : vector<8xf32>, vector<8xf32>
+          }
+          scf.yield %ng, %nu : vector<8xf32>, vector<8xf32>
+        }
+        scf.yield %ogv, %ouv : vector<8xf32>, vector<8xf32>
       }
       scf.yield %ngv, %nuv : vector<8xf32>, vector<8xf32>
     }

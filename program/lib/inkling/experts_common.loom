@@ -33,6 +33,31 @@ template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_exper
   template.return %value : index
 }
 
+// The same for records with several routes, whose queue also holds every route's dot.
+template.decl @inkling.tune.experts.gate_up_shared_read_ahead() -> (index)
+
+template.def<@inkling.tune.experts.gate_up_shared_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_gate_up_shared_read_ahead_gfx11() -> (index) {
+  %value = index.constant 2 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.gate_up_shared_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_gate_up_shared_read_ahead_gfx12() -> (index) {
+  %value = index.constant 2 : index
+  template.return %value : index
+}
+
+template.decl @inkling.tune.experts.down_shared_read_ahead() -> (index)
+
+template.def<@inkling.tune.experts.down_shared_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_down_shared_read_ahead_gfx11() -> (index) {
+  %value = index.constant 2 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.down_shared_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_down_shared_read_ahead_gfx12() -> (index) {
+  %value = index.constant 2 : index
+  template.return %value : index
+}
+
 // The sixteen f16 codes, in slot order, of the two code words of one unit (decode path).
 template.decl @inkling.experts.nvfp4_codes(%w0: i32, %w1: i32) -> (vector<16xf16>)
 

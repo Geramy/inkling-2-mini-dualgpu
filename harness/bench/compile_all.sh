@@ -28,7 +28,7 @@ program_files() {
     kernels_dense) echo "$common kernel/dense/*.loom" ;;
     kernels_experts) echo "$common kernel/experts/*.loom" ;;
     kernels_mix) echo "$common kernel/mix/*.loom" ;;
-    router_nan|router_wide|combine_push) echo "$common kernel/experts/*.loom" ;;
+    kexp_multi|kexp_bits|router_nan|router_wide|combine_push) echo "$common kernel/experts/*.loom" ;;
     attn_gqa) echo "$common kernel/attn/attn_tile.loom" ;;
   esac
 }
