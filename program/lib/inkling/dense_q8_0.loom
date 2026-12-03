@@ -4,6 +4,8 @@ target.decl @inkling_dense_gfx11
 
 target.decl @inkling_dense_gfx12
 
+func.decl @inkling_dense_mv_fma4x8(%w: vector<4xf32>, %x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %acc: vector<8xf32>) -> (vector<8xf32>)
+
 template.decl @inkling.dense.f16.bits_f32(%bits: i16) -> (f32)
 
 template.decl @inkling.dense.mem.half(%weight: buffer, %span: index, %index: index) -> (i16)
@@ -191,14 +193,10 @@ func.def public inline @inkling_dense_q8_0_s8x4(%word: i32, %d: f32) -> (vector<
 
 template.decl @inkling.dense.weight.part16(%wtype: index, %weight: buffer, %sb_byte: offset, %part: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, index, index, index, index)
 
-template.def<@inkling.dense.weight.part16> device @inkling_dense_q8_0_part16(%wtype: index, %weight: buffer, %sb_byte: offset, %part: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, index, index, index, index) where [eq(%wtype, 4)] {
+// Part p of a superblock is half p % 2 of block p / 2: 16 codes and the block scale.
+func.def public inline @inkling_dense_q8_0_codes16(%weight: buffer, %sb_byte: offset, %part: index) -> (vector<4xi32>, f32) {
   %c0 = index.constant 0 : index
   %c2 = index.constant 2 : index
-  %c4 = index.constant 4 : index
-  %c8 = index.constant 8 : index
-  %c12 = index.constant 12 : index
-  %c16 = index.constant 16 : index
-  %c32 = index.constant 32 : index
   %b2 = index.constant 2 : offset
   %b16 = index.constant 16 : offset
   %b34 = index.constant 34 : offset
@@ -215,6 +213,39 @@ template.def<@inkling.dense.weight.part16> device @inkling_dense_q8_0_part16(%wt
   %d_half = view.load %d_view[%c0] : view<1xf16> -> f16
   %qs = vector.load %qs_view[%c0] : view<4xi32> -> vector<4xi32>
   %d = scalar.extf %d_half : f16 to f32
+  func.return %qs, %d : vector<4xi32>, f32
+}
+
+// The codes are biased to unsigned bytes, so sum q x = sum (q + 128) x - 128 sum x. The caller passes -128 sum x as the bias.
+func.def public inline @inkling_dense_q8_0_dot16x8(%qs: vector<4xi32>, %d: f32, %bias: vector<8xf32>, %x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %x4: vector<8xf32>, %x5: vector<8xf32>, %x6: vector<8xf32>, %x7: vector<8xf32>, %x8: vector<8xf32>, %x9: vector<8xf32>, %x10: vector<8xf32>, %x11: vector<8xf32>, %x12: vector<8xf32>, %x13: vector<8xf32>, %x14: vector<8xf32>, %x15: vector<8xf32>) -> (vector<8xf32>) {
+  %bytes = vector.bitcast %qs : vector<4xi32> to vector<16xi8>
+  %sign = vector.splati -128 : vector<16xi8>
+  %biased = vector.xori %bytes, %sign : vector<16xi8>
+  %u = vector.uitofp %biased : vector<16xi8> to vector<16xf32>
+  %u0 = vector.slice %u[0] : vector<16xf32> -> vector<4xf32>
+  %u1 = vector.slice %u[4] : vector<16xf32> -> vector<4xf32>
+  %u2 = vector.slice %u[8] : vector<16xf32> -> vector<4xf32>
+  %u3 = vector.slice %u[12] : vector<16xf32> -> vector<4xf32>
+  %a0 = func.call @inkling_dense_mv_fma4x8(%u0, %x0, %x1, %x2, %x3, %bias) : (vector<4xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+  %a1 = func.call @inkling_dense_mv_fma4x8(%u1, %x4, %x5, %x6, %x7, %a0) : (vector<4xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+  %a2 = func.call @inkling_dense_mv_fma4x8(%u2, %x8, %x9, %x10, %x11, %a1) : (vector<4xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+  %a3 = func.call @inkling_dense_mv_fma4x8(%u3, %x12, %x13, %x14, %x15, %a2) : (vector<4xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+  %d_vector = vector.splat %d : vector<8xf32>
+  %scaled = vector.mulf %a3, %d_vector : vector<8xf32>
+  func.return %scaled : vector<8xf32>
+}
+
+template.def<@inkling.dense.weight.part16> device @inkling_dense_q8_0_part16(%wtype: index, %weight: buffer, %sb_byte: offset, %part: index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, index, index, index, index) where [eq(%wtype, 4)] {
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c12 = index.constant 12 : index
+  %c16 = index.constant 16 : index
+  %c32 = index.constant 32 : index
+  %part_in = index.assume %part [range(%part, 0, 15)] : index
+  %blk = index.div %part_in, %c2 : index
+  %half = index.rem %part_in, %c2 : index
+  %qs, %d = func.call @inkling_dense_q8_0_codes16(%weight, %sb_byte, %part_in) : (buffer, offset, index) -> (vector<4xi32>, f32)
   %q0 = vector.extract %qs[0] : vector<4xi32> -> i32
   %q1 = vector.extract %qs[1] : vector<4xi32> -> i32
   %q2 = vector.extract %qs[2] : vector<4xi32> -> i32

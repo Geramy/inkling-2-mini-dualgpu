@@ -128,6 +128,19 @@ func.def public pure inline @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: i
   func.return %n_sb, %rows_par, %n_pass, %n_wg : index, index, index, index
 }
 
+// Byte of this slot's superblock in pass p. A row past the end reads the last row; the final sum skips its partial.
+func.def public inline @inkling_dense_mv_pass_sb_byte(%pass0: index, %p: index, %rows_par: index, %row_off: index, %n_rows: index, %last_row: index, %row_units: index, %unit_bytes: offset, %w_sb_byte: offset) -> (offset) {
+  %pass = index.add %pass0, %p : index
+  %pass_row = index.mul %pass, %rows_par : index
+  %row_raw = index.add %pass_row, %row_off : index
+  %row_in = index.cmp ult, %row_raw, %n_rows : index
+  %row = scf.select %row_in, %row_raw, %last_row : index
+  %w_row = index.mul %row, %row_units : index
+  %w_row_byte = index.scale %w_row, %unit_bytes : index, offset -> offset
+  %sb_byte = index.add %w_sb_byte, %w_row_byte : offset
+  func.return %sb_byte : offset
+}
+
 // Callers keep p < 32, col < 8 and slot < slots <= 32. Thus the index is below 256 * slots.
 func.def public inline @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index, %slots: index) -> (index) {
   %c1 = index.constant 1 : index
@@ -146,4 +159,207 @@ func.def public inline @inkling_dense_mv_xs_stage_index(%p: index, %col: index, 
   %p_slots = index.mul %p_col, %slots : index
   %index = index.add %p_slots, %slot_in : index
   func.return %index : index
+}
+
+// Q8_0 GEMV pass. 0 decodes each weight and reduces each column alone. 1 multiplies biased codes into all eight columns at once and scales the sums by the block scale.
+template.decl @inkling.tune.dense.gemv.q8_form() -> (index)
+
+template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_q8_form_gfx11() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_q8_form_gfx12() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_q8_form_gfx1100() -> (index) {
+  %value = index.constant 1 : index
+  template.return %value : index
+}
+
+// Lane sums of form 1 across the 16 lanes of a slot. 0 reduces each column on every lane. 1 halves the columns at each exchange, so each lane pair ends with one column.
+template.decl @inkling.tune.dense.gemv.q8_scatter() -> (index)
+
+template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_q8_scatter_gfx11() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_q8_scatter_gfx12() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_q8_scatter_gfx1100() -> (index) {
+  %value = index.constant 1 : index
+  template.return %value : index
+}
+
+// Column-major activations, four vectors per column, to one vector of the eight columns per K offset.
+func.def public inline @inkling_dense_mv_x_by_k(%a0: vector<4xf32>, %a1: vector<4xf32>, %a2: vector<4xf32>, %a3: vector<4xf32>, %a4: vector<4xf32>, %a5: vector<4xf32>, %a6: vector<4xf32>, %a7: vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) {
+  %a00 = vector.extract %a0[0] : vector<4xf32> -> f32
+  %a01 = vector.extract %a0[1] : vector<4xf32> -> f32
+  %a02 = vector.extract %a0[2] : vector<4xf32> -> f32
+  %a03 = vector.extract %a0[3] : vector<4xf32> -> f32
+  %a10 = vector.extract %a1[0] : vector<4xf32> -> f32
+  %a11 = vector.extract %a1[1] : vector<4xf32> -> f32
+  %a12 = vector.extract %a1[2] : vector<4xf32> -> f32
+  %a13 = vector.extract %a1[3] : vector<4xf32> -> f32
+  %a20 = vector.extract %a2[0] : vector<4xf32> -> f32
+  %a21 = vector.extract %a2[1] : vector<4xf32> -> f32
+  %a22 = vector.extract %a2[2] : vector<4xf32> -> f32
+  %a23 = vector.extract %a2[3] : vector<4xf32> -> f32
+  %a30 = vector.extract %a3[0] : vector<4xf32> -> f32
+  %a31 = vector.extract %a3[1] : vector<4xf32> -> f32
+  %a32 = vector.extract %a3[2] : vector<4xf32> -> f32
+  %a33 = vector.extract %a3[3] : vector<4xf32> -> f32
+  %a40 = vector.extract %a4[0] : vector<4xf32> -> f32
+  %a41 = vector.extract %a4[1] : vector<4xf32> -> f32
+  %a42 = vector.extract %a4[2] : vector<4xf32> -> f32
+  %a43 = vector.extract %a4[3] : vector<4xf32> -> f32
+  %a50 = vector.extract %a5[0] : vector<4xf32> -> f32
+  %a51 = vector.extract %a5[1] : vector<4xf32> -> f32
+  %a52 = vector.extract %a5[2] : vector<4xf32> -> f32
+  %a53 = vector.extract %a5[3] : vector<4xf32> -> f32
+  %a60 = vector.extract %a6[0] : vector<4xf32> -> f32
+  %a61 = vector.extract %a6[1] : vector<4xf32> -> f32
+  %a62 = vector.extract %a6[2] : vector<4xf32> -> f32
+  %a63 = vector.extract %a6[3] : vector<4xf32> -> f32
+  %a70 = vector.extract %a7[0] : vector<4xf32> -> f32
+  %a71 = vector.extract %a7[1] : vector<4xf32> -> f32
+  %a72 = vector.extract %a7[2] : vector<4xf32> -> f32
+  %a73 = vector.extract %a7[3] : vector<4xf32> -> f32
+  %k0 = vector.from_elements %a00, %a10, %a20, %a30, %a40, %a50, %a60, %a70 : vector<8xf32>
+  %k1 = vector.from_elements %a01, %a11, %a21, %a31, %a41, %a51, %a61, %a71 : vector<8xf32>
+  %k2 = vector.from_elements %a02, %a12, %a22, %a32, %a42, %a52, %a62, %a72 : vector<8xf32>
+  %k3 = vector.from_elements %a03, %a13, %a23, %a33, %a43, %a53, %a63, %a73 : vector<8xf32>
+  func.return %k0, %k1, %k2, %k3 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
+}
+
+func.def public inline @inkling_dense_mv_fma4x8(%w: vector<4xf32>, %x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %acc: vector<8xf32>) -> (vector<8xf32>) {
+  %w0 = vector.extract %w[0] : vector<4xf32> -> f32
+  %w1 = vector.extract %w[1] : vector<4xf32> -> f32
+  %w2 = vector.extract %w[2] : vector<4xf32> -> f32
+  %w3 = vector.extract %w[3] : vector<4xf32> -> f32
+  %s0 = vector.splat %w0 : vector<8xf32>
+  %s1 = vector.splat %w1 : vector<8xf32>
+  %s2 = vector.splat %w2 : vector<8xf32>
+  %s3 = vector.splat %w3 : vector<8xf32>
+  %p0 = vector.fmaf %s0, %x0, %acc : vector<8xf32>
+  %p1 = vector.fmaf %s1, %x1, %p0 : vector<8xf32>
+  %p2 = vector.fmaf %s2, %x2, %p1 : vector<8xf32>
+  %p3 = vector.fmaf %s3, %x3, %p2 : vector<8xf32>
+  func.return %p3 : vector<8xf32>
+}
+
+func.def public inline @inkling_dense_mv_pick8(%v: vector<8xf32>, %i: index) -> (f32) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %c6 = index.constant 6 : index
+  %c7 = index.constant 7 : index
+  %v0 = vector.extract %v[0] : vector<8xf32> -> f32
+  %v1 = vector.extract %v[1] : vector<8xf32> -> f32
+  %v2 = vector.extract %v[2] : vector<8xf32> -> f32
+  %v3 = vector.extract %v[3] : vector<8xf32> -> f32
+  %v4 = vector.extract %v[4] : vector<8xf32> -> f32
+  %v5 = vector.extract %v[5] : vector<8xf32> -> f32
+  %v6 = vector.extract %v[6] : vector<8xf32> -> f32
+  %v7 = vector.extract %v[7] : vector<8xf32> -> f32
+  %is1 = index.cmp eq, %i, %c1 : index
+  %is2 = index.cmp eq, %i, %c2 : index
+  %is3 = index.cmp eq, %i, %c3 : index
+  %is4 = index.cmp eq, %i, %c4 : index
+  %is5 = index.cmp eq, %i, %c5 : index
+  %is6 = index.cmp eq, %i, %c6 : index
+  %is7 = index.cmp eq, %i, %c7 : index
+  %p1 = scf.select %is1, %v1, %v0 : f32
+  %p2 = scf.select %is2, %v2, %p1 : f32
+  %p3 = scf.select %is3, %v3, %p2 : f32
+  %p4 = scf.select %is4, %v4, %p3 : f32
+  %p5 = scf.select %is5, %v5, %p4 : f32
+  %p6 = scf.select %is6, %v6, %p5 : f32
+  %p7 = scf.select %is7, %v7, %p6 : f32
+  func.return %p7 : f32
+}
+
+// Component-wise, so that each sum lowers to row-local lane moves.
+func.def public inline @inkling_dense_mv_reduce16x8(%v: vector<8xf32>) -> (vector<8xf32>) {
+  %v0 = vector.extract %v[0] : vector<8xf32> -> f32
+  %v1 = vector.extract %v[1] : vector<8xf32> -> f32
+  %v2 = vector.extract %v[2] : vector<8xf32> -> f32
+  %v3 = vector.extract %v[3] : vector<8xf32> -> f32
+  %v4 = vector.extract %v[4] : vector<8xf32> -> f32
+  %v5 = vector.extract %v[5] : vector<8xf32> -> f32
+  %v6 = vector.extract %v[6] : vector<8xf32> -> f32
+  %v7 = vector.extract %v[7] : vector<8xf32> -> f32
+  %s0 = kernel.subgroup.reduce<addf> %v0 {cluster_size = 16} : f32
+  %s1 = kernel.subgroup.reduce<addf> %v1 {cluster_size = 16} : f32
+  %s2 = kernel.subgroup.reduce<addf> %v2 {cluster_size = 16} : f32
+  %s3 = kernel.subgroup.reduce<addf> %v3 {cluster_size = 16} : f32
+  %s4 = kernel.subgroup.reduce<addf> %v4 {cluster_size = 16} : f32
+  %s5 = kernel.subgroup.reduce<addf> %v5 {cluster_size = 16} : f32
+  %s6 = kernel.subgroup.reduce<addf> %v6 {cluster_size = 16} : f32
+  %s7 = kernel.subgroup.reduce<addf> %v7 {cluster_size = 16} : f32
+  %sums = vector.from_elements %s0, %s1, %s2, %s3, %s4, %s5, %s6, %s7 : vector<8xf32>
+  func.return %sums : vector<8xf32>
+}
+
+// Sums of 8 columns over 16 lanes, halving the columns at each exchange. Lane l ends with the sum of column 4 b3 + 2 b2 + b1, where bk is bit k of l.
+func.def public inline @inkling_dense_mv_scatter16x8(%v: vector<8xf32>, %lane: index) -> (f32, index) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %w1 = scalar.constant 1 : i32
+  %w2 = scalar.constant 2 : i32
+  %w4 = scalar.constant 4 : i32
+  %w8 = scalar.constant 8 : i32
+  %w16 = scalar.constant 16 : i32
+  %bit3 = index.div %lane, %c8 : index
+  %b3 = index.rem %bit3, %c2 : index
+  %bit2 = index.div %lane, %c4 : index
+  %b2 = index.rem %bit2, %c2 : index
+  %bit1 = index.div %lane, %c2 : index
+  %b1 = index.rem %bit1, %c2 : index
+  %h3 = index.cmp eq, %b3, %c1 : index
+  %h2 = index.cmp eq, %b2, %c1 : index
+  %h1 = index.cmp eq, %b1, %c1 : index
+  %v_lo = vector.slice %v[0] : vector<8xf32> -> vector<4xf32>
+  %v_hi = vector.slice %v[4] : vector<8xf32> -> vector<4xf32>
+  %keep4 = scf.select %h3, %v_hi, %v_lo : vector<4xf32>
+  %give4 = scf.select %h3, %v_lo, %v_hi : vector<4xf32>
+  %got4, %ok4 = kernel.subgroup.shuffle<xor> %give4, %w8, %w16 : vector<4xf32>, i32, i32
+  %s4 = vector.addf %keep4, %got4 : vector<4xf32>
+  %s4_lo = vector.slice %s4[0] : vector<4xf32> -> vector<2xf32>
+  %s4_hi = vector.slice %s4[2] : vector<4xf32> -> vector<2xf32>
+  %keep2 = scf.select %h2, %s4_hi, %s4_lo : vector<2xf32>
+  %give2 = scf.select %h2, %s4_lo, %s4_hi : vector<2xf32>
+  %got2, %ok2 = kernel.subgroup.shuffle<xor> %give2, %w4, %w16 : vector<2xf32>, i32, i32
+  %s2 = vector.addf %keep2, %got2 : vector<2xf32>
+  %s2_lo = vector.extract %s2[0] : vector<2xf32> -> f32
+  %s2_hi = vector.extract %s2[1] : vector<2xf32> -> f32
+  %keep1 = scf.select %h1, %s2_hi, %s2_lo : f32
+  %give1 = scf.select %h1, %s2_lo, %s2_hi : f32
+  %got1, %ok1 = kernel.subgroup.shuffle<xor> %give1, %w2, %w16 : f32, i32, i32
+  %s1 = scalar.addf %keep1, %got1 : f32
+  %pair, %ok0 = kernel.subgroup.shuffle<xor> %s1, %w1, %w16 : f32, i32, i32
+  %sum = scalar.addf %s1, %pair : f32
+  %col_hi = index.mul %b3, %c4 : index
+  %col_mid = index.mul %b2, %c2 : index
+  %col_top = index.add %col_hi, %col_mid : index
+  %col = index.add %col_top, %b1 : index
+  func.return %sum, %col : f32, index
+}
+
+func.def public inline @inkling_dense_mv_sum4x8(%x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %acc: vector<8xf32>) -> (vector<8xf32>) {
+  %s0 = vector.addf %acc, %x0 : vector<8xf32>
+  %s1 = vector.addf %s0, %x1 : vector<8xf32>
+  %s2 = vector.addf %s1, %x2 : vector<8xf32>
+  %s3 = vector.addf %s2, %x3 : vector<8xf32>
+  func.return %s3 : vector<8xf32>
 }

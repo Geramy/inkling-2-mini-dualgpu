@@ -31,10 +31,29 @@ template.decl @inkling.dense.gemv.xs_wg_per_unit() -> (index)
 
 template.decl @inkling.dense.group.wg_per_unit() -> (index)
 
+template.decl @inkling.tune.dense.gemv.q8_form() -> (index)
+
+template.decl @inkling.tune.dense.gemv.q8_scatter() -> (index)
+
 func.decl pure @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: index, %per_unit: index, %slots: index) -> (index, index, index, index)
 
 func.decl @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index, %slots: index) -> (index)
 
+func.decl @inkling_dense_mv_pick8(%v: vector<8xf32>, %i: index) -> (f32)
+
+func.decl @inkling_dense_mv_pass_sb_byte(%pass0: index, %p: index, %rows_par: index, %row_off: index, %n_rows: index, %last_row: index, %row_units: index, %unit_bytes: offset, %w_sb_byte: offset) -> (offset)
+
+func.decl @inkling_dense_mv_x_by_k(%a0: vector<4xf32>, %a1: vector<4xf32>, %a2: vector<4xf32>, %a3: vector<4xf32>, %a4: vector<4xf32>, %a5: vector<4xf32>, %a6: vector<4xf32>, %a7: vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+
+func.decl @inkling_dense_mv_sum4x8(%x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %acc: vector<8xf32>) -> (vector<8xf32>)
+
+func.decl @inkling_dense_mv_reduce16x8(%v: vector<8xf32>) -> (vector<8xf32>)
+
+func.decl @inkling_dense_mv_scatter16x8(%v: vector<8xf32>, %lane: index) -> (f32, index)
+
+func.decl @inkling_dense_q8_0_codes16(%weight: buffer, %sb_byte: offset, %part: index) -> (vector<4xi32>, f32)
+
+func.decl @inkling_dense_q8_0_dot16x8(%qs: vector<4xi32>, %d: f32, %bias: vector<8xf32>, %x0: vector<8xf32>, %x1: vector<8xf32>, %x2: vector<8xf32>, %x3: vector<8xf32>, %x4: vector<8xf32>, %x5: vector<8xf32>, %x6: vector<8xf32>, %x7: vector<8xf32>, %x8: vector<8xf32>, %x9: vector<8xf32>, %x10: vector<8xf32>, %x11: vector<8xf32>, %x12: vector<8xf32>, %x13: vector<8xf32>, %x14: vector<8xf32>, %x15: vector<8xf32>) -> (vector<8xf32>)
 
 config.decl @inkling.dense.gemv.cols : %value: index where [range(%value, 1, 8)]
 
@@ -59,9 +78,14 @@ func.def public inline @inkling_dense_gemv_xs_at(%slots: index, %wtype: index, %
   %b0 = index.constant 0 : offset
   %b4 = index.constant 4 : offset
   %zero = scalar.constant 0.0 : f32
+  %minus128 = scalar.constant -128.0 : f32
   %true = scalar.constant true : i1
   %false = scalar.constant false : i1
   %depth = config.get @inkling.dense.gemv.xs_depth : index
+  %form = template.apply<@inkling.tune.dense.gemv.q8_form>() : () -> (index)
+  %is_q8 = index.cmp eq, %wtype, %c4 : index
+  %form_folded = index.cmp eq, %form, %c1 : index
+  %folded = scalar.andi %is_q8, %form_folded : i1
   %threads = index.mul %slots, %c16 : index
   %t0 = kernel.workitem.id<x> : index
   %t = index.assume %t0 [range(%t0, 0, 511)] : index
@@ -118,47 +142,89 @@ func.def public inline @inkling_dense_gemv_xs_at(%slots: index, %wtype: index, %
   %row_units = index.mul %row_blocks, %sb_units : index
   %sb_offset = index.scale %sb, %sb_bytes : index, offset -> offset
   %w_sb_byte = index.add %w_origin, %sb_offset : offset
-  %in_tile = index.cmp ult, %part, %n_tile : index
-  %writer = scf.select %slot_on, %in_tile, %false : i1
-  %is1 = index.cmp eq, %part, %c1 : index
-  %is2 = index.cmp eq, %part, %c2 : index
-  %is3 = index.cmp eq, %part, %c3 : index
-  %is4 = index.cmp eq, %part, %c4 : index
-  %is5 = index.cmp eq, %part, %c5 : index
-  %is6 = index.cmp eq, %part, %c6 : index
-  %is7 = index.cmp eq, %part, %c7 : index
-  scf.for %p = [%c0 to %n_pass step %c1] pipeline(%depth) {
-    // A row past the end reads the last row. The final sum skips its partial.
-    %pass = index.add %pass0, %p : index
-    %pass_row = index.mul %pass, %rows_par : index
-    %row_raw = index.add %pass_row, %row_off : index
-    %row_in = index.cmp ult, %row_raw, %n_rows : index
-    %row = scf.select %row_in, %row_raw, %last_row : index
-    %w_row = index.mul %row, %row_units : index
-    %w_row_byte = index.scale %w_row, %unit_bytes : index, offset -> offset
-    %sb_byte = index.add %w_sb_byte, %w_row_byte : offset
-    %d0, %d1, %d2, %d3, %q0, %q1, %q2, %q3 = template.apply<@inkling.dense.weight.part16>(%wtype, %weight_noalias, %sb_byte, %part) : (index, buffer, offset, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, index, index, index, index)
-    %s0 = func.call @inkling_dense_mv_dot16(%use0, %d0, %d1, %d2, %d3, %x00, %x01, %x02, %x03) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s1 = func.call @inkling_dense_mv_dot16(%use1, %d0, %d1, %d2, %d3, %x10, %x11, %x12, %x13) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s2 = func.call @inkling_dense_mv_dot16(%use2, %d0, %d1, %d2, %d3, %x20, %x21, %x22, %x23) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s3 = func.call @inkling_dense_mv_dot16(%use3, %d0, %d1, %d2, %d3, %x30, %x31, %x32, %x33) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s4 = func.call @inkling_dense_mv_dot16(%use4, %d0, %d1, %d2, %d3, %x40, %x41, %x42, %x43) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s5 = func.call @inkling_dense_mv_dot16(%use5, %d0, %d1, %d2, %d3, %x50, %x51, %x52, %x53) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s6 = func.call @inkling_dense_mv_dot16(%use6, %d0, %d1, %d2, %d3, %x60, %x61, %x62, %x63) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %s7 = func.call @inkling_dense_mv_dot16(%use7, %d0, %d1, %d2, %d3, %x70, %x71, %x72, %x73) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
-    %v1 = scf.select %is1, %s1, %s0 : f32
-    %v2 = scf.select %is2, %s2, %v1 : f32
-    %v3 = scf.select %is3, %s3, %v2 : f32
-    %v4 = scf.select %is4, %s4, %v3 : f32
-    %v5 = scf.select %is5, %s5, %v4 : f32
-    %v6 = scf.select %is6, %s6, %v5 : f32
-    %v7 = scf.select %is7, %s7, %v6 : f32
-    scf.if %writer {
-      %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %part, %slot, %slots) : (index, index, index, index) -> (index)
-      %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
-      %i_in = index.cmp ult, %i, %stage_size : index
-      scf.if %i_in {
-        view.store %v7, %stage_view[%i] : f32, view<[%stage_size]xf32>
+  scf.if %folded {
+    %k0, %k1, %k2, %k3 = func.call @inkling_dense_mv_x_by_k(%x00, %x10, %x20, %x30, %x40, %x50, %x60, %x70) : (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    %k4, %k5, %k6, %k7 = func.call @inkling_dense_mv_x_by_k(%x01, %x11, %x21, %x31, %x41, %x51, %x61, %x71) : (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    %k8, %k9, %k10, %k11 = func.call @inkling_dense_mv_x_by_k(%x02, %x12, %x22, %x32, %x42, %x52, %x62, %x72) : (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    %k12, %k13, %k14, %k15 = func.call @inkling_dense_mv_x_by_k(%x03, %x13, %x23, %x33, %x43, %x53, %x63, %x73) : (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>)
+    %zero8 = vector.splat %zero : vector<8xf32>
+    %sum_a = func.call @inkling_dense_mv_sum4x8(%k0, %k1, %k2, %k3, %zero8) : (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+    %sum_b = func.call @inkling_dense_mv_sum4x8(%k4, %k5, %k6, %k7, %sum_a) : (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+    %sum_c = func.call @inkling_dense_mv_sum4x8(%k8, %k9, %k10, %k11, %sum_b) : (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+    %x_sum = func.call @inkling_dense_mv_sum4x8(%k12, %k13, %k14, %k15, %sum_c) : (vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+    %minus128_8 = vector.splat %minus128 : vector<8xf32>
+    %bias = vector.mulf %x_sum, %minus128_8 : vector<8xf32>
+    %scatter_knob = template.apply<@inkling.tune.dense.gemv.q8_scatter>() : () -> (index)
+    %scatter = index.cmp eq, %scatter_knob, %c1 : index
+    %part_in_tile = index.cmp ult, %part, %n_tile : index
+    %writer = scf.select %slot_on, %part_in_tile, %false : i1
+    %part_bit0 = index.rem %part, %c2 : index
+    %even = index.cmp eq, %part_bit0, %c0 : index
+    scf.for %p = [%c0 to %n_pass step %c1] pipeline(%depth) {
+      %sb_byte = func.call @inkling_dense_mv_pass_sb_byte(%pass0, %p, %rows_par, %row_off, %n_rows, %last_row, %row_units, %unit_bytes, %w_sb_byte) : (index, index, index, index, index, index, index, offset, offset) -> (offset)
+      %qs, %d = func.call @inkling_dense_q8_0_codes16(%weight_noalias, %sb_byte, %part) : (buffer, offset, index) -> (vector<4xi32>, f32)
+      %lane_sums = func.call @inkling_dense_q8_0_dot16x8(%qs, %d, %bias, %k0, %k1, %k2, %k3, %k4, %k5, %k6, %k7, %k8, %k9, %k10, %k11, %k12, %k13, %k14, %k15) : (vector<4xi32>, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>) -> (vector<8xf32>)
+      scf.if %scatter {
+        %sum, %col = func.call @inkling_dense_mv_scatter16x8(%lane_sums, %part) : (vector<8xf32>, index) -> (f32, index)
+        %in_tile = index.cmp ult, %col, %n_tile : index
+        %pair_lead = scalar.andi %slot_on, %even : i1
+        %store = scalar.andi %pair_lead, %in_tile : i1
+        scf.if %store {
+          %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %col, %slot, %slots) : (index, index, index, index) -> (index)
+          %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
+          %i_in = index.cmp ult, %i, %stage_size : index
+          scf.if %i_in {
+            view.store %sum, %stage_view[%i] : f32, view<[%stage_size]xf32>
+          }
+        }
+      } else {
+        %sums = func.call @inkling_dense_mv_reduce16x8(%lane_sums) : (vector<8xf32>) -> (vector<8xf32>)
+        scf.if %writer {
+          %sum = func.call @inkling_dense_mv_pick8(%sums, %part) : (vector<8xf32>, index) -> (f32)
+          %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %part, %slot, %slots) : (index, index, index, index) -> (index)
+          %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
+          %i_in = index.cmp ult, %i, %stage_size : index
+          scf.if %i_in {
+            view.store %sum, %stage_view[%i] : f32, view<[%stage_size]xf32>
+          }
+        }
+      }
+    }
+  } else {
+    %in_tile = index.cmp ult, %part, %n_tile : index
+    %writer = scf.select %slot_on, %in_tile, %false : i1
+    %is1 = index.cmp eq, %part, %c1 : index
+    %is2 = index.cmp eq, %part, %c2 : index
+    %is3 = index.cmp eq, %part, %c3 : index
+    %is4 = index.cmp eq, %part, %c4 : index
+    %is5 = index.cmp eq, %part, %c5 : index
+    %is6 = index.cmp eq, %part, %c6 : index
+    %is7 = index.cmp eq, %part, %c7 : index
+    scf.for %p = [%c0 to %n_pass step %c1] pipeline(%depth) {
+      %sb_byte = func.call @inkling_dense_mv_pass_sb_byte(%pass0, %p, %rows_par, %row_off, %n_rows, %last_row, %row_units, %unit_bytes, %w_sb_byte) : (index, index, index, index, index, index, index, offset, offset) -> (offset)
+      %d0, %d1, %d2, %d3, %q0, %q1, %q2, %q3 = template.apply<@inkling.dense.weight.part16>(%wtype, %weight_noalias, %sb_byte, %part) : (index, buffer, offset, index) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, index, index, index, index)
+      %s0 = func.call @inkling_dense_mv_dot16(%use0, %d0, %d1, %d2, %d3, %x00, %x01, %x02, %x03) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s1 = func.call @inkling_dense_mv_dot16(%use1, %d0, %d1, %d2, %d3, %x10, %x11, %x12, %x13) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s2 = func.call @inkling_dense_mv_dot16(%use2, %d0, %d1, %d2, %d3, %x20, %x21, %x22, %x23) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s3 = func.call @inkling_dense_mv_dot16(%use3, %d0, %d1, %d2, %d3, %x30, %x31, %x32, %x33) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s4 = func.call @inkling_dense_mv_dot16(%use4, %d0, %d1, %d2, %d3, %x40, %x41, %x42, %x43) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s5 = func.call @inkling_dense_mv_dot16(%use5, %d0, %d1, %d2, %d3, %x50, %x51, %x52, %x53) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s6 = func.call @inkling_dense_mv_dot16(%use6, %d0, %d1, %d2, %d3, %x60, %x61, %x62, %x63) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %s7 = func.call @inkling_dense_mv_dot16(%use7, %d0, %d1, %d2, %d3, %x70, %x71, %x72, %x73) : (i1, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>, vector<4xf32>) -> (f32)
+      %v1 = scf.select %is1, %s1, %s0 : f32
+      %v2 = scf.select %is2, %s2, %v1 : f32
+      %v3 = scf.select %is3, %s3, %v2 : f32
+      %v4 = scf.select %is4, %s4, %v3 : f32
+      %v5 = scf.select %is5, %s5, %v4 : f32
+      %v6 = scf.select %is6, %s6, %v5 : f32
+      %v7 = scf.select %is7, %s7, %v6 : f32
+      scf.if %writer {
+        %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %part, %slot, %slots) : (index, index, index, index) -> (index)
+        %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
+        %i_in = index.cmp ult, %i, %stage_size : index
+        scf.if %i_in {
+          view.store %v7, %stage_view[%i] : f32, view<[%stage_size]xf32>
+        }
       }
     }
   }
