@@ -113,52 +113,65 @@ The unit's flags are the real ones: `--devices=`, repeated `--model=` (not
 ## W7900 host (gfx1100, 10.6.132.151)
 
 Ubuntu 26.10 on host `shark-mkm-x`, four Radeon Pro W7900 cards of 48 GiB each,
-user `gloveles`. The service is a `systemd --user` unit running the same
-two-card tensor-parallel program on cards 0 and 1.
+user `gloveles`. The service is two dual-card replicas, each a `systemd --user`
+`loom-serve` process running the two-card tensor-parallel program on one pair of
+cards, behind a router.
 
 | | |
 |---|---|
-| unit | `loom-serve.service` (`~/.config/systemd/user/`) |
-| endpoint | `http://10.6.132.151:8000` -- models `tp0`, `tp1` |
-| config | `~/tp/service/` -- `devices.json`, `deploy-s0.json`, `deploy-s1.json` |
-| log | `~/tp/service/loom-serve.log` |
-| geometry | `shards: 2`, `context_capacity: 32768` |
+| replica A | `loom-serve-a.service`, cards 0 and 1, `127.0.0.1:8001`, config `~/tp/service-a/` |
+| replica B | `loom-serve-b.service`, cards 2 and 3, `127.0.0.1:8002`, config `~/tp/service-b/` |
+| router | `loom-router.service`, `harness/router.py`, `0.0.0.0:8000`, log `~/tp/router.log` |
+| models | `tp0` and `tp1` on both replicas; clients name `tp0` |
+| geometry | `shards: 2`, `context_capacity: 32768`, `rows: 16`, `pending_requests: 128`, `checkpoint_capacity: 64` |
 | sources | `deploy/gfx1100/` |
 
-The files in `deploy/gfx1100/` use `%h` for the home directory. The unit
-expands it itself; the JSON documents do not, so substitute it when installing:
-
-```bash
-mkdir -p ~/.config/systemd/user ~/tp/service
-cp deploy/gfx1100/loom-serve.service ~/.config/systemd/user/
-for f in devices.json deploy-s0.json deploy-s1.json; do
-  sed "s#%h#$HOME#g" deploy/gfx1100/$f > ~/tp/service/$f
-done
-systemctl --user daemon-reload
-```
+`bash deploy/gfx1100/install.sh` substitutes `%h` in the JSON documents (the units
+expand it themselves), creates `~/tp/service-a` and `~/tp/service-b`, installs the
+three units and reloads systemd. It enables and starts nothing. The router unit
+expects this repository at `~/inkling-loom-serve-2gpu`.
 
 ### On and off
 
 ```bash
-systemctl --user start   loom-serve
-systemctl --user stop    loom-serve
-systemctl --user restart loom-serve
-systemctl --user is-active loom-serve
-tail -f ~/tp/service/loom-serve.log
+systemctl --user start loom-serve-a loom-serve-b loom-router
+systemctl --user stop  loom-router loom-serve-a loom-serve-b
+systemctl --user is-active loom-serve-a loom-serve-b loom-router
+curl -s http://10.6.132.151:8000/router/status
+tail -f ~/tp/service-a/loom-serve.log ~/tp/service-b/loom-serve.log
 ```
 
-After a host reboot the user service restarts on its own and takes cards 0 and 1.
+The units are deliberately not enabled at boot. The host hard-reset five times on
+2026-12-02 and an auto-started service reloads its weights after every reset, so
+a reset could chain into the next. Enable them with `systemctl --user enable` once
+the cause is found. The replica units restart on failure at most three times in
+fifteen minutes, one minute apart.
+
+### The router
+
+New conversations go to the replica with the lower load. A returning conversation
+goes back to the replica that served it, unless that replica is busier than the
+other by more than `--max-skew` requests and the conversation is shorter than
+`--reprefill-tokens`, in which case recomputing elsewhere is cheaper than
+waiting. A replica that fails or answers 5xx is set aside for a cool-off and the
+request is retried once on the other. `/router/status` reports each replica's
+in-flight count, health and request counts. The router has been tested against
+mock backends only; it has not yet run against a real `loom-serve`.
 
 ### Requests
 
-Requests must name the model `tp0`; the exchange runs across both shards from
-there.
+Requests must name the model `tp0`; the exchange runs across both shards of the
+replica from there.
 
 ```bash
 curl -s http://10.6.132.151:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"tp0","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":60,"temperature":0}'
 ```
+
+A cold replica compiles its program on the first request and holds the requests
+that arrive meanwhile; `--held_requests=128` in the unit sets how many it holds
+before answering 429. Send one request to each replica after starting it.
 
 ### Ring pools must be fixed and uncached
 
@@ -207,9 +220,12 @@ the `X-Loom-Model` header and a retry on 503 `model control queue is full`.
 One truncated spill file failed exactly one resume (15 of 16 succeeded) and every
 checkpoint could still be released.
 
-Not working yet: on the two-card pair a resume is refused with `checkpoint is not
+Not working yet on a two-card pair: a resume is refused with `checkpoint is not
 pinned`, because checkpoint calls reach one shard while the request is mirrored to
-both. Use one card per process for this.
+both, and parking one shard while its peer carries on is unsafe. Ring-wide
+checkpoints are in progress (bead bd-vz7.16). Until they are validated the pair
+descriptors in `deploy/gfx1100/` set no spill keys, and the checkpoint endpoints
+should not be called on a pair.
 
 ### Mutual exclusion
 

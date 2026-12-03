@@ -1,0 +1,30 @@
+{
+  "devices": {
+    "gpu0": {"uri": "amdgpu://0"},
+    "gpu1": {"uri": "amdgpu://1"}
+  },
+  "pools": {
+    "store.0": {
+      "devices": ["gpu0"],
+      "placement": {"device": "gpu0"},
+      "memory_bytes": "38gib"
+    },
+    "store.1": {
+      "devices": ["gpu1"],
+      "placement": {"device": "gpu1"},
+      "memory_bytes": "38gib"
+    },
+    "ring.0": {
+      "devices": ["gpu0", "gpu1"],
+      "placement": {"device": "gpu0"},
+      "pool_backing": "fixed",
+      "uncached": true
+    },
+    "ring.1": {
+      "devices": ["gpu0", "gpu1"],
+      "placement": {"device": "gpu1"},
+      "pool_backing": "fixed",
+      "uncached": true
+    }
+  }
+}

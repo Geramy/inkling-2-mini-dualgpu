@@ -10,6 +10,9 @@
   "definition": {
     "kind": "text",
     "context_capacity": 32768,
+    "rows": 16,
+    "pending_requests": 128,
+    "checkpoint_capacity": 64,
     "nonspecial_tokens": [
       "<|message_user|>",
       "<|message_model|>",

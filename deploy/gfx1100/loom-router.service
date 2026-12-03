@@ -1,0 +1,15 @@
+[Unit]
+Description=K/V-aware router in front of the two loom-serve replicas
+After=loom-serve-a.service loom-serve-b.service
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/python3 %h/inkling-loom-serve-2gpu/harness/router.py --listen 0.0.0.0:8000 --backend 127.0.0.1:8001 --backend 127.0.0.1:8002
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/tp/router.log
+StandardError=append:%h/tp/router.log
+
+[Install]
+WantedBy=default.target
