@@ -4,6 +4,7 @@
 
 amdgpu.target<gfx11-generic> @inkling_experts_gfx11
 amdgpu.target<gfx12-generic> @inkling_experts_gfx12
+amdgpu.target<gfx1100> @inkling_experts_gfx1100
 
 template.decl @inkling.mma.zero_acc() -> (vector<8xf32>)
 

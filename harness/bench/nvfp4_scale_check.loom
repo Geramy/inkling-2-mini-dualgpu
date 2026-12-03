@@ -1,0 +1,51 @@
+// Exact equality of the two UE4M3 scale decodes for every code at every sub-block position, with the other bytes of the word set:
+// loom-link harness/bench/nvfp4_scale_check.loom program/lib/inkling/*.loom program/config.loom program/card_defaults.loom program/dispatch/targets.loom program/lib/vendor/q8_0.loom --mode=merge --to=bc --output=OUT.loombc
+// loom-test OUT.loombc --device=amdgpu://ORDINAL --config-file=harness/bench/config/tp2_decode.json
+
+func.decl @inkling_nvfp4_scale14_convert(%word: i32, %sub: index) -> (f32)
+func.decl @inkling_nvfp4_scale14_bits(%word: i32, %sub: index) -> (f32)
+
+kernel.def export("nvfp4_scale_pair") @nvfp4_scale_pair() {
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c128 = index.constant 128 : index
+  kernel.launch.config workgroups(%c4, %c1, %c1) workgroup_size(%c128, %c1, %c1) : index
+} launch(%old: buffer, %new: buffer) {
+  %origin = index.constant 0 : offset
+  %c128 = index.constant 128 : index
+  %byte_raw = kernel.workitem.id<x> : index
+  %sub_raw = kernel.workgroup.id<x> : index
+  %byte = index.assume %byte_raw [ge(%byte_raw, 0), lt(%byte_raw, 128)] : index
+  %sub = index.assume %sub_raw [ge(%sub_raw, 0), lt(%sub_raw, 4)] : index
+  %b32 = index.cast %byte : index to i32
+  %s32 = index.cast %sub : index to i32
+  %c3 = scalar.constant 3 : i32
+  %c128_i = scalar.constant 128 : i32
+  %c255 = scalar.constant 255 : i32
+  %all = scalar.constant -1 : i32
+  %background = scalar.constant -707406379 : i32
+  %shift = scalar.shli %s32, %c3 : i32
+  %mask = scalar.shli %c255, %shift : i32
+  %keep = scalar.xori %mask, %all : i32
+  %rest = scalar.andi %background, %keep : i32
+  %top = scalar.ori %b32, %c128_i : i32
+  %placed = scalar.shli %top, %shift : i32
+  %word = scalar.ori %rest, %placed : i32
+  %reference = func.call @inkling_nvfp4_scale14_convert(%word, %sub) : (i32, index) -> (f32)
+  %built = func.call @inkling_nvfp4_scale14_bits(%word, %sub) : (i32, index) -> (f32)
+  %row = index.mul %sub, %c128 : index
+  %slot = index.add %row, %byte : index
+  %ov = buffer.view %old[%origin] : buffer -> view<512xf32>
+  %nv = buffer.view %new[%origin] : buffer -> view<512xf32>
+  view.store %reference, %ov[%slot] : f32, view<512xf32>
+  view.store %built, %nv[%slot] : f32, view<512xf32>
+  kernel.return
+}
+
+check.case public @nvfp4_scale14_case {
+  %old = check.generate.fill value(0.0) : tensor<512xf32>
+  %new = check.generate.fill value(1.0) : tensor<512xf32>
+  kernel.launch @nvfp4_scale_pair(%old, %new) : (tensor<512xf32>, tensor<512xf32>)
+  check.expect.bitwise actual(%new) expected(%old) : tensor<512xf32>
+  check.return
+}

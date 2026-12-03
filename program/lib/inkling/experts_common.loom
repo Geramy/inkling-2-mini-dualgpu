@@ -1,9 +1,64 @@
 // Shared pieces of the expert kernels. Weight type 0 is NVFP4, 1 is Q8_0, 2 is BF16. A unit is 16 consecutive K elements.
 // F16 activations are stored per unit in slot order: dword d holds the natural elements (0,2) (8,10) (1,3) (9,11) (4,6) (12,14) (5,7) (13,15).
 
-
 func.decl @inkling_nvfp4_scale(%word: i32, %sub: index) -> (f32)
 func.decl @inkling_nvfp4_codes(%w0: i32, %w1: i32) -> (vector<16xf16>)
+
+target.decl @inkling_experts_gfx11
+
+target.decl @inkling_experts_gfx12
+
+target.decl @inkling_experts_gfx1100
+
+// UE4M3 scale of sub-block `sub` of a scale word, times 2^14.
+template.decl @inkling.experts.nvfp4_scale14(%word: i32, %sub: index) -> (f32)
+
+template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx11) priority(20) @inkling_nvfp4_scale14_gfx11(%word: i32, %sub: index) -> (f32) {
+  %scale = func.call @inkling_nvfp4_scale14_convert(%word, %sub) : (i32, index) -> (f32)
+  template.return %scale : f32
+}
+
+template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx12) priority(20) @inkling_nvfp4_scale14_gfx12(%word: i32, %sub: index) -> (f32) {
+  %scale = func.call @inkling_nvfp4_scale14_convert(%word, %sub) : (i32, index) -> (f32)
+  template.return %scale : f32
+}
+
+template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx1100) priority(30) @inkling_nvfp4_scale14_gfx1100(%word: i32, %sub: index) -> (f32) {
+  %scale = func.call @inkling_nvfp4_scale14_bits(%word, %sub) : (i32, index) -> (f32)
+  template.return %scale : f32
+}
+
+func.def public inline @inkling_nvfp4_scale14_convert(%word: i32, %sub: index) -> (f32) {
+  %raw = func.call @inkling_nvfp4_scale(%word, %sub) : (i32, index) -> (f32)
+  %k14 = scalar.constant 16384.0 : f32
+  %scale = scalar.mulf %raw, %k14 : f32
+  func.return %scale : f32
+}
+
+// The same value built from the code's bits: a normal code moves into the f32 exponent and mantissa, a subnormal code m is m * 2^-9.
+func.def public inline @inkling_nvfp4_scale14_bits(%word: i32, %sub: index) -> (f32) {
+  %s = index.cast %sub : index to i32
+  %c3 = scalar.constant 3 : i32
+  %c8 = scalar.constant 8 : i32
+  %c20 = scalar.constant 20 : i32
+  %c127 = scalar.constant 127 : i32
+  %exp_bias = scalar.constant 1124073472 : i32
+  %k32 = scalar.constant 32.0 : f32
+  %zero = scalar.constant 0.0 : f32
+  %shift = scalar.shli %s, %c3 : i32
+  %moved = scalar.shrui %word, %shift : i32
+  %byte = scalar.andi %moved, %c127 : i32
+  %placed = scalar.shli %byte, %c20 : i32
+  %normal_bits = scalar.addi %placed, %exp_bias : i32
+  %normal = scalar.bitcast %normal_bits : i32 to f32
+  %count = scalar.uitofp %byte : i32 to f32
+  %subnormal = scalar.mulf %count, %k32 : f32
+  %is_subnormal = scalar.cmpi ult, %byte, %c8 : i32
+  %value = scf.select %is_subnormal, %subnormal, %normal : f32
+  %nan = scalar.cmpi eq, %byte, %c127 : i32
+  %clean = scf.select %nan, %zero, %value : f32
+  func.return %clean : f32
+}
 // Element index (0..15 inside a unit) to slot.
 func.def public inline @inkling_x_slot(%e: index) -> (index) {
   %c8 = index.constant 8 : index
@@ -94,9 +149,7 @@ func.def public inline @inkling_experts_unit_load(%wtype: index, %w: buffer, %ro
     %sub = index.rem %unit, %c4 : index
     %c9 = index.constant 9 : index
     %scales, %v0, %v1 = func.call @inkling_experts_block_words(%units, %c9, %c4, %w, %row, %block, %sub, %c2, %c1) : (index, index, index, buffer, offset, index, index, index, index) -> (i32, i32, i32)
-    %raw = func.call @inkling_nvfp4_scale(%scales, %sub) : (i32, index) -> (f32)
-    %k14 = scalar.constant 16384.0 : f32
-    %scale = scalar.mulf %raw, %k14 : f32
+    %scale = template.apply<@inkling.experts.nvfp4_scale14>(%scales, %sub) : (i32, index) -> (f32)
     %codes = func.call @inkling_nvfp4_codes(%v0, %v1) : (i32, i32) -> (vector<16xf16>)
     scf.yield %codes, %scale : vector<16xf16>, f32
   } else {
@@ -204,9 +257,7 @@ func.def public inline @inkling_nvfp4_unit_raw(%w: buffer, %row: offset, %units:
 func.def public inline @inkling_nvfp4_unit_decode(%scales: i32, %v0: i32, %v1: i32, %unit: index) -> (vector<16xf16>, f32) {
   %c4 = index.constant 4 : index
   %sub = index.rem %unit, %c4 : index
-  %raw = func.call @inkling_nvfp4_scale(%scales, %sub) : (i32, index) -> (f32)
-  %k14 = scalar.constant 16384.0 : f32
-  %scale = scalar.mulf %raw, %k14 : f32
+  %scale = template.apply<@inkling.experts.nvfp4_scale14>(%scales, %sub) : (i32, index) -> (f32)
   %codes = func.call @inkling_nvfp4_codes_fast(%v0, %v1) : (i32, i32) -> (vector<16xf16>)
   func.return %codes, %scale : vector<16xf16>, f32
 }
