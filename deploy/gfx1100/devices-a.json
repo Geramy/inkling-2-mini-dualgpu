@@ -1,7 +1,7 @@
 {
   "devices": {
     "gpu0": {"uri": "amdgpu://0"},
-    "gpu1": {"uri": "amdgpu://1"}
+    "gpu1": {"uri": "amdgpu://3"}
   },
   "pools": {
     "store.0": {

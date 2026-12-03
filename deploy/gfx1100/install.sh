@@ -16,4 +16,4 @@ done
 mkdir -p "$UNITS"
 cp "$H"/loom-serve-a.service "$H"/loom-serve-b.service "$H"/loom-router.service "$UNITS/"
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemctl --user daemon-reload
-echo "installed; start with: systemctl --user start loom-serve-a loom-serve-b loom-router"
+echo "installed; start with: systemctl --user start loom-serve-a loom-router"

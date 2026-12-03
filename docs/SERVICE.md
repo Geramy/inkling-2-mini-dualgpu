@@ -119,8 +119,8 @@ cards, behind a router.
 
 | | |
 |---|---|
-| replica A | `loom-serve-a.service`, cards 0 and 1, `127.0.0.1:8001`, config `~/tp/service-a/` |
-| replica B | `loom-serve-b.service`, cards 2 and 3, `127.0.0.1:8002`, config `~/tp/service-b/` |
+| replica A | `loom-serve-a.service`, cards 0 and 3, `127.0.0.1:8001`, config `~/tp/service-a/` |
+| replica B | `loom-serve-b.service`, cards 1 and 2, `127.0.0.1:8002`, config `~/tp/service-b/` |
 | router | `loom-router.service`, `harness/router.py`, `0.0.0.0:8000`, log `~/tp/router.log` |
 | models | `tp0` and `tp1` on both replicas; clients name `tp0` |
 | geometry | `shards: 2`, `context_capacity: 32768`, `rows: 16`, `pending_requests: 128`, `checkpoint_capacity: 64` |
@@ -134,7 +134,7 @@ expects this repository at `~/inkling-loom-serve-2gpu`.
 ### On and off
 
 ```bash
-systemctl --user start loom-serve-a loom-serve-b loom-router
+systemctl --user start loom-serve-a loom-router
 systemctl --user stop  loom-router loom-serve-a loom-serve-b
 systemctl --user is-active loom-serve-a loom-serve-b loom-router
 curl -s http://10.6.132.151:8000/router/status
@@ -146,6 +146,16 @@ The units are deliberately not enabled at boot. The host hard-reset five times o
 a reset could chain into the next. Enable them with `systemctl --user enable` once
 the cause is found. The replica units restart on failure at most three times in
 fifteen minutes, one minute apart.
+
+Cards 1 (`03:00.0`) and 2 (`c3:00.0`) are out of service: card 1 left the bus
+twice on 2026-12-03, once with no load, and card 2 reported uncorrectable VRAM
+ECC errors. Start only replica A and the router until both are checked; the
+router sets an unreachable replica aside. The host boots with `amdgpu.runpm=0`
+because card 3 once failed to resume from runtime power-down.
+
+Two-card checkpoints work from host memory only. Do not set `spill_directory` on
+a replica: waking a two-card checkpoint from disk page-faults the device
+(bd-vz7.18).
 
 ### The router
 

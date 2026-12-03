@@ -1,5 +1,5 @@
 [Unit]
-Description=loom-serve dual-card replica A (GPUs 0 and 1)
+Description=loom-serve dual-card replica A (GPUs 0 and 3)
 After=network-online.target
 StartLimitIntervalSec=900
 StartLimitBurst=3
