@@ -1,0 +1,67 @@
+// Loop controllers of a looped visit at decode, 8 live rows, F32 controller weights. The span table is read for its live count only.
+
+kernel.decl @inkling_ctrl_down_msg(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %blocks_off: index, %cur_off: index, %spans: buffer, %x: buffer, %bank: buffer, %query: buffer, %down0: buffer, %down1: buffer, %down2: buffer, %msg: buffer, %rinv_m: buffer, %part: buffer)
+
+kernel.decl @inkling_ctrl_apply_z(%cap: index, %nc: index) launch(%cap_in: index, %nc_in: index, %x_col0_in: index, %x_col_step_in: index, %m_col0_in: index, %col_stride_in: index, %spans: buffer, %x: buffer, %m: buffer, %forget0: buffer, %forget1: buffer, %forget2: buffer, %gain0: buffer, %gain1: buffer, %gain2: buffer, %rinv_x: buffer, %rinv_m: buffer, %part: buffer, %out: buffer)
+
+// Query, key and value controllers on a global visit: three weight sets of 64x4608 down, 2304x64 forget and 2304x64 gain.
+check.case public @bench_ctrl_qkv_case {
+  %x_col_step = check.param.choice values([0, 1]) name("x_col_step") : index
+  %seed = check.param.seed base(9400) count(1) : i64
+  %spans = check.generate.fill value(8) : tensor<68xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<73728xf32>
+  %bank = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<92160xf32>
+  %query = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<9216xf32>
+  %down_q = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<294912xf32>
+  %down_k = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<294912xf32>
+  %down_v = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<294912xf32>
+  %forget_q = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %forget_k = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %forget_v = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %gain_q = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %gain_k = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %gain_v = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %msg = check.generate.fill value(0.0) : tensor<73728xf32>
+  %rinv = check.generate.fill value(0.0) : tensor<32xf32>
+  %part = check.generate.fill value(0.0) : tensor<27648xf32>
+  %small = check.generate.fill value(0.0) : tensor<1920xf32>
+  %cap = check.literal value(8) : index
+  %nc = check.literal value(3) : index
+  %zero = check.literal value(0) : index
+  %col_stride = check.literal value(18432) : index
+  %cur_off = check.literal value(18432) : index
+  kernel.launch @inkling_ctrl_down_msg[%cap, %nc](%cap, %nc, %zero, %x_col_step, %zero, %col_stride, %zero, %cur_off, %spans, %x, %bank, %query, %down_q, %down_k, %down_v, %msg, %rinv, %part) : [index, index](index, index, index, index, index, index, index, index, tensor<68xi32>, tensor<73728xf32>, tensor<92160xf32>, tensor<9216xf32>, tensor<294912xf32>, tensor<294912xf32>, tensor<294912xf32>, tensor<73728xf32>, tensor<32xf32>, tensor<27648xf32>)
+  kernel.launch @inkling_ctrl_apply_z[%cap, %nc](%cap, %nc, %zero, %x_col_step, %zero, %col_stride, %spans, %x, %msg, %forget_q, %forget_k, %forget_v, %gain_q, %gain_k, %gain_v, %small, %rinv, %part, %x) : [index, index](index, index, index, index, index, index, tensor<68xi32>, tensor<73728xf32>, tensor<73728xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<1920xf32>, tensor<32xf32>, tensor<27648xf32>, tensor<73728xf32>)
+  check.return
+}
+
+check.benchmark<@bench_ctrl_qkv_case> @ctrl_qkv_decode_global {x_col_step = 1}
+
+check.benchmark<@bench_ctrl_qkv_case> @ctrl_qkv_decode_local {x_col_step = 0}
+
+// Feed-forward controller: one weight set, message column 3.
+check.case public @bench_ctrl_ffn_case {
+  %seed = check.param.seed base(9410) count(1) : i64
+  %spans = check.generate.fill value(8) : tensor<68xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<73728xf32>
+  %bank = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<92160xf32>
+  %query = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<9216xf32>
+  %down = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<294912xf32>
+  %forget = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %gain = check.generate.random.uniform seed(%seed) range(-0.1 to 0.1) : tensor<147456xf32>
+  %msg = check.generate.fill value(0.0) : tensor<73728xf32>
+  %rinv = check.generate.fill value(0.0) : tensor<32xf32>
+  %part = check.generate.fill value(0.0) : tensor<27648xf32>
+  %small = check.generate.fill value(0.0) : tensor<1920xf32>
+  %cap = check.literal value(8) : index
+  %nc = check.literal value(1) : index
+  %zero = check.literal value(0) : index
+  %message_column = check.literal value(3) : index
+  %col_stride = check.literal value(18432) : index
+  %cur_off = check.literal value(18432) : index
+  kernel.launch @inkling_ctrl_down_msg[%cap, %nc](%cap, %nc, %zero, %zero, %message_column, %col_stride, %zero, %cur_off, %spans, %x, %bank, %query, %down, %down, %down, %msg, %rinv, %part) : [index, index](index, index, index, index, index, index, index, index, tensor<68xi32>, tensor<73728xf32>, tensor<92160xf32>, tensor<9216xf32>, tensor<294912xf32>, tensor<294912xf32>, tensor<294912xf32>, tensor<73728xf32>, tensor<32xf32>, tensor<27648xf32>)
+  kernel.launch @inkling_ctrl_apply_z[%cap, %nc](%cap, %nc, %zero, %zero, %message_column, %col_stride, %spans, %x, %msg, %forget, %forget, %forget, %gain, %gain, %gain, %small, %rinv, %part, %x) : [index, index](index, index, index, index, index, index, tensor<68xi32>, tensor<73728xf32>, tensor<73728xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<147456xf32>, tensor<1920xf32>, tensor<32xf32>, tensor<27648xf32>, tensor<73728xf32>)
+  check.return
+}
+
+check.benchmark<@bench_ctrl_ffn_case> @ctrl_ffn_decode

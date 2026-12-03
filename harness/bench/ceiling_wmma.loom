@@ -1,0 +1,41 @@
+// Matrix-unit throughput through the program's BF16 GEMM, which rounds both operands to F16 and accumulates in F32, over 2048 live columns.
+
+kernel.decl @inkling_gemm_wmma_bf16(%n_rows: index, %cols_cap: index) launch(%control: buffer, %count_origin: offset, %k_size_in: index, %n_rows_in: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer)
+
+// 1536 rows over 2304: the query projection shape.
+check.case public @bench_wmma_program_case {
+  %seed = check.param.seed base(9300) count(1) : i64
+  %control = check.generate.fill value(2048) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<4718592xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-0.5 to 0.5) : tensor<3538944xbf16>
+  %output = check.generate.fill value(0.0) : tensor<3145728xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(1536) : index
+  %cols = check.literal value(2048) : index
+  %k_size = check.literal value(2304) : index
+  %act = check.literal value(0) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemm_wmma_bf16[%rows, %cols](%control, %zero, %k_size, %rows, %zero, %zero, %k_size, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<3538944xbf16>, tensor<4718592xf32>, tensor<3145728xf32>)
+  check.return
+}
+
+check.benchmark<@bench_wmma_program_case> @wmma_1536x2304x2048
+
+// 8192 rows over 4096: a shape large enough to fill every compute unit for many waves.
+check.case public @bench_wmma_large_case {
+  %seed = check.param.seed base(9310) count(1) : i64
+  %control = check.generate.fill value(2048) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<8388608xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-0.5 to 0.5) : tensor<33554432xbf16>
+  %output = check.generate.fill value(0.0) : tensor<16777216xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(8192) : index
+  %cols = check.literal value(2048) : index
+  %k_size = check.literal value(4096) : index
+  %act = check.literal value(0) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemm_wmma_bf16[%rows, %cols](%control, %zero, %k_size, %rows, %zero, %zero, %k_size, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<33554432xbf16>, tensor<8388608xf32>, tensor<16777216xf32>)
+  check.return
+}
+
+check.benchmark<@bench_wmma_large_case> @wmma_8192x4096x2048

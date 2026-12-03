@@ -1,0 +1,175 @@
+// Device memory and dispatch ceilings. The stream kernels need elements / workgroups to be a multiple of 4096.
+
+kernel.def export("bench_stream_read") @bench_stream_read(%workgroups: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%workgroups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%elements: index, %input: buffer, %sink: buffer) {
+  %c0 = index.constant 0 : index
+  %c4 = index.constant 4 : index
+  %b0 = index.constant 0 : offset
+  %step = index.constant 4096 : index
+  %lane1 = index.constant 1024 : index
+  %lane2 = index.constant 2048 : index
+  %lane3 = index.constant 3072 : index
+  %zero = scalar.constant 0.0 : f32
+  %zero4 = vector.splatf 0.0 : vector<4xf32>
+  %workgroup = kernel.workgroup.id<x> : index
+  %workitem = kernel.workitem.id<x> : index
+  %groups = kernel.workgroup.count<x> : index
+  %per_group = index.div %elements, %groups : index
+  %base = index.mul %workgroup, %per_group : index
+  %end = index.add %base, %per_group : index
+  %lane = index.mul %workitem, %c4 : index
+  %first = index.add %base, %lane : index
+  %c3 = index.constant 3 : index
+  %limit = index.sub %elements, %c3 : index
+  %source = buffer.view %input[%b0] : buffer -> view<[%elements]xf32>
+  %total = scf.for %e = [%first to %end step %step](%acc = %zero4 : vector<4xf32>) -> (vector<4xf32>) {
+    %eb = index.assume %e [ge(%e, 0), lt(%e, %limit)] : index
+    %r1 = index.add %e, %lane1 : index
+    %r2 = index.add %e, %lane2 : index
+    %r3 = index.add %e, %lane3 : index
+    %e1 = index.assume %r1 [ge(%r1, 0), lt(%r1, %limit)] : index
+    %e2 = index.assume %r2 [ge(%r2, 0), lt(%r2, %limit)] : index
+    %e3 = index.assume %r3 [ge(%r3, 0), lt(%r3, %limit)] : index
+    %x0 = vector.load %source[%eb] : view<[%elements]xf32> -> vector<4xf32>
+    %x1 = vector.load %source[%e1] : view<[%elements]xf32> -> vector<4xf32>
+    %x2 = vector.load %source[%e2] : view<[%elements]xf32> -> vector<4xf32>
+    %x3 = vector.load %source[%e3] : view<[%elements]xf32> -> vector<4xf32>
+    %s0 = vector.addf %acc, %x0 : vector<4xf32>
+    %s1 = vector.addf %s0, %x1 : vector<4xf32>
+    %s2 = vector.addf %s1, %x2 : vector<4xf32>
+    %s3 = vector.addf %s2, %x3 : vector<4xf32>
+    scf.yield %s3 : vector<4xf32>
+  }
+  %lane_sum = vector.reduce<addf> %total, %zero : vector<4xf32>, f32
+  %group_sum = kernel.workgroup.reduce<addf> %lane_sum : f32
+  %out = buffer.view %sink[%b0] : buffer -> view<[%groups]xf32>
+  %first_lane = index.cmp eq, %workitem, %c0 : index
+  scf.if %first_lane {
+    view.store %group_sum, %out[%workgroup] : f32, view<[%groups]xf32>
+  }
+  kernel.return
+}
+
+kernel.def export("bench_stream_copy") @bench_stream_copy(%workgroups: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%workgroups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%elements: index, %input: buffer, %output: buffer) {
+  %c4 = index.constant 4 : index
+  %b0 = index.constant 0 : offset
+  %step = index.constant 4096 : index
+  %lane1 = index.constant 1024 : index
+  %lane2 = index.constant 2048 : index
+  %lane3 = index.constant 3072 : index
+  %workgroup = kernel.workgroup.id<x> : index
+  %workitem = kernel.workitem.id<x> : index
+  %groups = kernel.workgroup.count<x> : index
+  %per_group = index.div %elements, %groups : index
+  %base = index.mul %workgroup, %per_group : index
+  %end = index.add %base, %per_group : index
+  %lane = index.mul %workitem, %c4 : index
+  %first = index.add %base, %lane : index
+  %c3 = index.constant 3 : index
+  %limit = index.sub %elements, %c3 : index
+  %input_noalias, %output_noalias = buffer.assume.noalias %input, %output : buffer, buffer
+  %source = buffer.view %input_noalias[%b0] : buffer -> view<[%elements]xf32>
+  %target = buffer.view %output_noalias[%b0] : buffer -> view<[%elements]xf32>
+  scf.for %e = [%first to %end step %step] {
+    %eb = index.assume %e [ge(%e, 0), lt(%e, %limit)] : index
+    %r1 = index.add %e, %lane1 : index
+    %r2 = index.add %e, %lane2 : index
+    %r3 = index.add %e, %lane3 : index
+    %e1 = index.assume %r1 [ge(%r1, 0), lt(%r1, %limit)] : index
+    %e2 = index.assume %r2 [ge(%r2, 0), lt(%r2, %limit)] : index
+    %e3 = index.assume %r3 [ge(%r3, 0), lt(%r3, %limit)] : index
+    %x0 = vector.load %source[%eb] : view<[%elements]xf32> -> vector<4xf32>
+    %x1 = vector.load %source[%e1] : view<[%elements]xf32> -> vector<4xf32>
+    %x2 = vector.load %source[%e2] : view<[%elements]xf32> -> vector<4xf32>
+    %x3 = vector.load %source[%e3] : view<[%elements]xf32> -> vector<4xf32>
+    vector.store %x0, %target[%eb] : vector<4xf32>, view<[%elements]xf32>
+    vector.store %x1, %target[%e1] : vector<4xf32>, view<[%elements]xf32>
+    vector.store %x2, %target[%e2] : vector<4xf32>, view<[%elements]xf32>
+    vector.store %x3, %target[%e3] : vector<4xf32>, view<[%elements]xf32>
+  }
+  kernel.return
+}
+
+kernel.def export("bench_dispatch_empty") @bench_dispatch_empty(%workgroups: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%workgroups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+kernel.def export("bench_dispatch_chain") @bench_dispatch_chain() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%counter: buffer) {
+  %b0 = index.constant 0 : offset
+  %one = scalar.constant 1.0 : f32
+  %view = buffer.view %counter[%b0] : buffer -> view<1xf32>
+  %value = view.load %view[0] : view<1xf32> -> f32
+  %next = scalar.addf %value, %one : f32
+  view.store %next, %view[0] : f32, view<1xf32>
+  kernel.return
+}
+
+check.case public @bench_stream_read_case {
+  %workgroups = check.param.choice values([4096, 1024, 256]) name("workgroups") : index
+  %elements = check.param.choice values([1048576, 4194304, 16777216, 67108864, 268435456]) name("elements") : index
+  %input = check.generate.fill value(1.0) : tensor<[%elements]xf32>
+  %sink = check.generate.fill value(0.0) : tensor<[%workgroups]xf32>
+  kernel.launch @bench_stream_read[%workgroups](%elements, %input, %sink) : [index](index, tensor<[%elements]xf32>, tensor<[%workgroups]xf32>)
+  check.return
+}
+
+check.benchmark<@bench_stream_read_case> @stream_read_4mib {workgroups = 256, elements = 1048576}
+
+check.benchmark<@bench_stream_read_case> @stream_read_16mib {workgroups = 1024, elements = 4194304}
+
+check.benchmark<@bench_stream_read_case> @stream_read_64mib {workgroups = 4096, elements = 16777216}
+
+check.benchmark<@bench_stream_read_case> @stream_read_256mib {workgroups = 4096, elements = 67108864}
+
+check.benchmark<@bench_stream_read_case> @stream_read_1gib {workgroups = 4096, elements = 268435456}
+
+check.case public @bench_stream_copy_case {
+  %workgroups = check.param.choice values([4096, 1024, 256]) name("workgroups") : index
+  %elements = check.param.choice values([1048576, 4194304, 16777216, 67108864, 268435456]) name("elements") : index
+  %input = check.generate.fill value(1.0) : tensor<[%elements]xf32>
+  %output = check.generate.fill value(0.0) : tensor<[%elements]xf32>
+  kernel.launch @bench_stream_copy[%workgroups](%elements, %input, %output) : [index](index, tensor<[%elements]xf32>, tensor<[%elements]xf32>)
+  check.return
+}
+
+check.benchmark<@bench_stream_copy_case> @stream_copy_64mib {workgroups = 4096, elements = 16777216}
+
+check.benchmark<@bench_stream_copy_case> @stream_copy_256mib {workgroups = 4096, elements = 67108864}
+
+check.benchmark<@bench_stream_copy_case> @stream_copy_1gib {workgroups = 4096, elements = 268435456}
+
+check.case public @bench_dispatch_empty_case {
+  %workgroups = check.param.choice values([1, 96, 1024, 8192]) name("workgroups") : index
+  kernel.launch @bench_dispatch_empty[%workgroups]() : [index]()
+  check.return
+}
+
+check.benchmark<@bench_dispatch_empty_case> @dispatch_empty_1 {workgroups = 1}
+
+check.benchmark<@bench_dispatch_empty_case> @dispatch_empty_96 {workgroups = 96}
+
+check.benchmark<@bench_dispatch_empty_case> @dispatch_empty_1024 {workgroups = 1024}
+
+check.benchmark<@bench_dispatch_empty_case> @dispatch_empty_8192 {workgroups = 8192}
+
+check.case public @bench_dispatch_chain_case {
+  %counter = check.generate.fill value(0.0) : tensor<1xf32>
+  kernel.launch @bench_dispatch_chain(%counter) : (tensor<1xf32>)
+  check.return
+}
+
+check.benchmark<@bench_dispatch_chain_case> @dispatch_chain

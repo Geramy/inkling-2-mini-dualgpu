@@ -1,0 +1,130 @@
+// Expert kernels at their per-card tensor-parallel shapes, 2 shards, shard 0. Route ids count up from zero, so n tokens touch 8 n distinct experts and no weight read is shared.
+
+kernel.decl @inkling_experts_routes() launch(%n: index, %tile: index, %ids: buffer, %tasks: buffer)
+
+kernel.decl @inkling_experts_gate_up(%n: index) launch(%n: index, %wtype: index, %x: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %act: buffer)
+
+kernel.decl @inkling_experts_down(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
+
+kernel.decl @inkling_experts_gate_up_wmma(%n: index) launch(%n: index, %wtype: index, %x: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %act: buffer)
+
+kernel.decl @inkling_experts_down_wmma(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
+
+kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer)
+
+kernel.decl @inkling_router_logits(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
+
+kernel.decl @inkling_router_decode() launch(%n: index, %tile: index, %logits: buffer, %bias: buffer, %ids: buffer, %wts: buffer, %tasks: buffer, %metadata: buffer)
+
+// Decode with NVFP4 experts: 128 experts of 1152 gate/up rows of 1296 bytes and 2304 down rows of 324 bytes.
+check.case public @bench_experts_decode_nvfp4_case {
+  %n = check.param.choice values([1, 2, 4, 8]) name("n") : index
+  %routes = check.param.choice values([8, 16, 32, 64]) name("routes") : index
+  %task_words = check.param.choice values([532, 1060, 2116, 4228]) name("task_words") : index
+  %x_elems = check.param.choice values([2304, 4608, 9216, 18432]) name("x_elems") : index
+  %act_elems = check.param.choice values([9216, 18432, 36864, 73728]) name("act_elems") : index
+  %dout_elems = check.param.choice values([18432, 36864, 73728, 147456]) name("dout_elems") : index
+  %seed = check.param.seed base(9200) count(1) : i64
+  %tile = check.literal value(8) : index
+  %wtype = check.literal value(0) : index
+  %ids = check.generate.iota offset(0) step(1) : tensor<[%routes]xi32>
+  %tasks = check.generate.fill value(0) : tensor<[%task_words]xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<[%x_elems]xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<191102976xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<95551488xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<[%act_elems]xf16>
+  %dout = check.generate.fill value(0.0) : tensor<[%dout_elems]xf32>
+  %wts = check.generate.fill value(0.125) : tensor<[%routes]xf32>
+  %y = check.generate.fill value(0.0) : tensor<[%x_elems]xf32>
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<[%routes]xi32>, tensor<[%task_words]xi32>)
+  kernel.launch @inkling_experts_gate_up[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<[%x_elems]xf16>, tensor<[%task_words]xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<[%act_elems]xf16>)
+  kernel.launch @inkling_experts_down[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<[%act_elems]xf16>, tensor<[%task_words]xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<[%dout_elems]xf32>)
+  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>)
+  check.return
+}
+
+check.benchmark<@bench_experts_decode_nvfp4_case> @experts_decode_nvfp4_n1 {n = 1, routes = 8, task_words = 532, x_elems = 2304, act_elems = 9216, dout_elems = 18432}
+
+check.benchmark<@bench_experts_decode_nvfp4_case> @experts_decode_nvfp4_n2 {n = 2, routes = 16, task_words = 1060, x_elems = 4608, act_elems = 18432, dout_elems = 36864}
+
+check.benchmark<@bench_experts_decode_nvfp4_case> @experts_decode_nvfp4_n4 {n = 4, routes = 32, task_words = 2116, x_elems = 9216, act_elems = 36864, dout_elems = 73728}
+
+check.benchmark<@bench_experts_decode_nvfp4_case> @experts_decode_nvfp4_n8 {n = 8, routes = 64, task_words = 4228, x_elems = 18432, act_elems = 73728, dout_elems = 147456}
+
+// Decode with Q8_0 experts (layers 20 to 23): 1152 gate/up rows of 2448 bytes and 2304 down rows of 612 bytes.
+check.case public @bench_experts_decode_q8_case {
+  %n = check.param.choice values([1, 8]) name("n") : index
+  %routes = check.param.choice values([8, 64]) name("routes") : index
+  %task_words = check.param.choice values([532, 4228]) name("task_words") : index
+  %x_elems = check.param.choice values([2304, 18432]) name("x_elems") : index
+  %act_elems = check.param.choice values([9216, 73728]) name("act_elems") : index
+  %dout_elems = check.param.choice values([18432, 147456]) name("dout_elems") : index
+  %seed = check.param.seed base(9210) count(1) : i64
+  %tile = check.literal value(8) : index
+  %wtype = check.literal value(1) : index
+  %ids = check.generate.iota offset(0) step(1) : tensor<[%routes]xi32>
+  %tasks = check.generate.fill value(0) : tensor<[%task_words]xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<[%x_elems]xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<360972288xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<180486144xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<[%act_elems]xf16>
+  %dout = check.generate.fill value(0.0) : tensor<[%dout_elems]xf32>
+  %wts = check.generate.fill value(0.125) : tensor<[%routes]xf32>
+  %y = check.generate.fill value(0.0) : tensor<[%x_elems]xf32>
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<[%routes]xi32>, tensor<[%task_words]xi32>)
+  kernel.launch @inkling_experts_gate_up[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<[%x_elems]xf16>, tensor<[%task_words]xi32>, tensor<360972288xi8>, tensor<128xf32>, tensor<[%act_elems]xf16>)
+  kernel.launch @inkling_experts_down[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<[%act_elems]xf16>, tensor<[%task_words]xi32>, tensor<180486144xi8>, tensor<128xf32>, tensor<[%dout_elems]xf32>)
+  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>)
+  check.return
+}
+
+check.benchmark<@bench_experts_decode_q8_case> @experts_decode_q8_n1 {n = 1, routes = 8, task_words = 532, x_elems = 2304, act_elems = 9216, dout_elems = 18432}
+
+check.benchmark<@bench_experts_decode_q8_case> @experts_decode_q8_n8 {n = 8, routes = 64, task_words = 4228, x_elems = 18432, act_elems = 73728, dout_elems = 147456}
+
+// Prefill pass of 2048 tokens, NVFP4 experts: 16384 routes in 64-route records, every expert read.
+check.case public @bench_experts_prefill_nvfp4_case {
+  %n = check.param.choice values([2048]) name("n") : index
+  %seed = check.param.seed base(9220) count(1) : i64
+  %tile = check.literal value(64) : index
+  %wtype = check.literal value(0) : index
+  %ids = check.generate.random.uniform seed(%seed) range(0 to 127) : tensor<16384xi32>
+  %tasks = check.generate.fill value(0) : tensor<143620xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<4718592xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<191102976xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<95551488xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<18874368xf16>
+  %dout = check.generate.fill value(0.0) : tensor<37748736xf32>
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<16384xi32>, tensor<143620xi32>)
+  kernel.launch @inkling_experts_gate_up_wmma[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<4718592xf16>, tensor<143620xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<18874368xf16>)
+  kernel.launch @inkling_experts_down_wmma[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<18874368xf16>, tensor<143620xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<37748736xf32>)
+  check.return
+}
+
+check.benchmark<@bench_experts_prefill_nvfp4_case> @experts_prefill_nvfp4_n2048
+
+// Router logits and the f16 copy of the activations: 128 experts over 2304 channels, the router matrix is not split across cards.
+check.case public @bench_router_logits_case {
+  %n = check.param.choice values([1, 8, 2048]) name("n") : index
+  %x_elems = check.param.choice values([2304, 18432, 4718592]) name("x_elems") : index
+  %logit_elems = check.param.choice values([240, 1920, 491520]) name("logit_elems") : index
+  %seed = check.param.seed base(9230) count(1) : i64
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<[%x_elems]xf32>
+  %rw = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<294912xf32>
+  %logits = check.generate.fill value(0.0) : tensor<[%logit_elems]xf32>
+  %x16 = check.generate.fill value(0.0) : tensor<[%x_elems]xf16>
+  kernel.launch @inkling_router_logits[%n](%n, %x, %rw, %logits, %x16) : [index](index, tensor<[%x_elems]xf32>, tensor<294912xf32>, tensor<[%logit_elems]xf32>, tensor<[%x_elems]xf16>)
+  check.return
+}
+
+check.benchmark<@bench_router_logits_case> @router_logits_n1 {n = 1, x_elems = 2304, logit_elems = 240}
+
+check.benchmark<@bench_router_logits_case> @router_logits_n8 {n = 8, x_elems = 18432, logit_elems = 1920}
+
+check.benchmark<@bench_router_logits_case> @router_logits_n2048 {n = 2048, x_elems = 4718592, logit_elems = 491520}
