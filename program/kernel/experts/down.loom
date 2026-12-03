@@ -16,6 +16,8 @@ config.decl @inkling.dn_row_units : %value: index where [range(%value, 4, 72)]
 
 config.decl @inkling.dn_unit_first : %value: index where [range(%value, 0, 68)]
 
+template.decl @inkling.tune.experts.down_read_ahead() -> (index)
+
 kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
   %c1 = index.constant 1 : index
   %c144 = index.constant 144 : index
@@ -83,40 +85,60 @@ kernel.def export("inkling_experts_down") @inkling_experts_down(%n: index) {
     %iters = index.div %slice_round, %c8 : index
     %slice_end = index.add %slice_first, %slice_units : index
     %slice_last = index.sub %slice_end, %c1 : index
-    // Fast path: NVFP4 and one live route. The loads of the next unit are issued before the current unit is decoded. The sums have the same order as in the generic loop.
+    // Fast path: NVFP4 and one live route. The loop keeps read_ahead units of loads in flight; 0 selects the hand-scheduled loop that issues the next unit before decoding the current one. The sums have the same order as in the generic loop.
     %tag = index.madd %wtype, %c16, %live : index
     %fast = index.cmp eq, %tag, %c1 : index
     %acc = scf.if %fast -> (vector<8xf32>) {
       %route_f32 = view.load %table[%rec, %c2] : view<[%capacity]x34xi32> -> i32
       %route_f_raw = index.cast %route_f32 : i32 to index
       %route_f = index.assume %route_f_raw [ge(%route_f_raw, 0), lt(%route_f_raw, %routes)] : index
-      %cG = index.constant 1 : index
       %cN = index.assume %iters [ge(%iters, 1), le(%iters, 9)] : index
-      %cLast = index.sub %cN, %c1 : index
-      %k8_0 = index.constant 0 : index
-      %pre_a0, %pre_b0, %pre_c0, %x0_0 = func.call @inkling_experts_down_preload_units(%lr, %k8_0, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
       %zero_f = scalar.constant 0.0 : f32
-      %fa, %r_wa0, %r_wb0, %r_wc0, %r_cx0 = scf.for %i = [%c0 to %cN step %c1](%pa = %zero_f : f32, %wa0 = %pre_a0 : i32, %wb0 = %pre_b0 : i32, %wc0 = %pre_c0 : i32, %cx0 = %x0_0 : vector<16xf16>) -> (f32, i32, i32, i32, vector<16xf16>) {
-        %i1 = index.add %i, %c1 : index
-        %more = index.cmp ult, %i1, %cN : index
-        %inext = scf.select %more, %i1, %cLast : index
-        %ig = index.mul %i, %cG : index
-        %ing = index.mul %inext, %cG : index
-        %ck0 = index.constant 0 : index
-        %ia0 = index.add %ig, %ck0 : index
-        %ib0 = index.mul %ia0, %c8 : index
-        %off0 = index.add %ib0, %lr : index
-        %raw0 = index.add %slice_first, %off0 : index
-        %unit0 = index.min %raw0, %slice_last : index
-        %holds0 = index.cmp ult, %off0, %slice_units : index
-        %na0 = index.add %ing, %ck0 : index
-        %nb0 = index.mul %na0, %c8 : index
-        %n_a0, %n_b0, %n_c0, %xn0 = func.call @inkling_experts_down_preload_units(%nb0, %lr, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
-        %codes0, %scale0 = func.call @inkling_nvfp4_unit_decode(%wa0, %wb0, %wc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
-        %d0 = func.call @inkling_unit_dot(%codes0, %cx0, %scale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-        %a0 = scalar.addf %pa, %d0 : f32
-        %s0 = scf.select %holds0, %a0, %pa : f32
-        scf.yield %s0, %n_a0, %n_b0, %n_c0, %xn0 : f32, i32, i32, i32, vector<16xf16>
+      %read_ahead = template.apply<@inkling.tune.experts.down_read_ahead>() : () -> (index)
+      %hand = index.cmp eq, %read_ahead, %c0 : index
+      %fa = scf.if %hand -> (f32) {
+        %cG = index.constant 1 : index
+        %cLast = index.sub %cN, %c1 : index
+        %k8_0 = index.constant 0 : index
+        %pre_a0, %pre_b0, %pre_c0, %x0_0 = func.call @inkling_experts_down_preload_units(%lr, %k8_0, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
+        %fh, %r_wa0, %r_wb0, %r_wc0, %r_cx0 = scf.for %i = [%c0 to %cN step %c1](%pa = %zero_f : f32, %wa0 = %pre_a0 : i32, %wb0 = %pre_b0 : i32, %wc0 = %pre_c0 : i32, %cx0 = %x0_0 : vector<16xf16>) -> (f32, i32, i32, i32, vector<16xf16>) {
+          %i1 = index.add %i, %c1 : index
+          %more = index.cmp ult, %i1, %cN : index
+          %inext = scf.select %more, %i1, %cLast : index
+          %ig = index.mul %i, %cG : index
+          %ing = index.mul %inext, %cG : index
+          %ck0 = index.constant 0 : index
+          %ia0 = index.add %ig, %ck0 : index
+          %ib0 = index.mul %ia0, %c8 : index
+          %off0 = index.add %ib0, %lr : index
+          %raw0 = index.add %slice_first, %off0 : index
+          %unit0 = index.min %raw0, %slice_last : index
+          %holds0 = index.cmp ult, %off0, %slice_units : index
+          %na0 = index.add %ing, %ck0 : index
+          %nb0 = index.mul %na0, %c8 : index
+          %n_a0, %n_b0, %n_c0, %xn0 = func.call @inkling_experts_down_preload_units(%nb0, %lr, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
+          %codes0, %scale0 = func.call @inkling_nvfp4_unit_decode(%wa0, %wb0, %wc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %d0 = func.call @inkling_unit_dot(%codes0, %cx0, %scale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %a0 = scalar.addf %pa, %d0 : f32
+          %s0 = scf.select %holds0, %a0, %pa : f32
+          scf.yield %s0, %n_a0, %n_b0, %n_c0, %xn0 : f32, i32, i32, i32, vector<16xf16>
+        }
+        scf.yield %fh : f32
+      } else {
+        %fp = scf.for %i = [%c0 to %cN step %c1](%pa = %zero_f : f32) -> (f32) pipeline(%read_ahead) {
+          %i8 = index.mul %i, %c8 : index
+          %off = index.add %i8, %lr : index
+          %raw = index.add %slice_first, %off : index
+          %unit = index.min %raw, %slice_last : index
+          %holds = index.cmp ult, %off, %slice_units : index
+          %wa, %wb, %wc, %xr = func.call @inkling_experts_down_preload_units(%lr, %i8, %slice_first, %slice_last, %dn_unit0, %w, %w_byte, %dn_units, %c16, %routes, %c1152, %av, %route_f) : (index, index, index, index, index, buffer, offset, index, index, index, index, view<[%routes]x[%c1152]xf16>, index) -> (i32, i32, i32, vector<16xf16>)
+          %codes, %scale = func.call @inkling_nvfp4_unit_decode(%wa, %wb, %wc, %unit) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %d = func.call @inkling_unit_dot(%codes, %xr, %scale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %a = scalar.addf %pa, %d : f32
+          %s = scf.select %holds, %a, %pa : f32
+          scf.yield %s : f32
+        }
+        scf.yield %fp : f32
       }
       %fa8 = vector.insert %fa into %zero8[0] : f32, vector<8xf32>
       scf.yield %fa8 : vector<8xf32>

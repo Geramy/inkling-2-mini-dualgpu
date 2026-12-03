@@ -17,6 +17,8 @@ config.decl @inkling.gu_channel_first : %value: index where [range(%value, 0, 11
 
 config.decl @inkling.expert_block_count : %value: index where [range(%value, 1, 18)]
 
+template.decl @inkling.tune.experts.gate_up_read_ahead() -> (index)
+
 kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index) {
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
@@ -86,8 +88,7 @@ kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index)
     %up_byte = index.scale %up_row0, %row_bytes : index, offset -> offset
     %zero8 = vector.splatf 0.0 : vector<8xf32>
     %xv = buffer.view %x[%origin] : buffer -> view<[%n]x[%c2304]xf16>
-    // Fast path: NVFP4 and one live route. The loads of the next two units are issued before the current units are decoded. The sums have the same order as in the generic loop.
-    %cN_last = index.constant 8 : index
+    // Fast path: NVFP4 and one live route. The loop keeps read_ahead units of loads in flight; 0 selects the hand-scheduled loop that issues the next two units before decoding the current ones. The sums have the same order as in the generic loop.
     %tag = index.madd %wtype, %c16, %live : index
     %fast = index.cmp eq, %tag, %c1 : index
     %gacc, %uacc = scf.if %fast -> (vector<8xf32>, vector<8xf32>) {
@@ -96,66 +97,90 @@ kernel.def export("inkling_experts_gate_up") @inkling_experts_gate_up(%n: index)
       %route_f = index.assume %route_f_raw [ge(%route_f_raw, 0), lt(%route_f_raw, %routes)] : index
       %token_f_raw = index.div %route_f, %c8 : index
       %token_f = index.assume %token_f_raw [ge(%token_f_raw, 0), lt(%token_f_raw, %n)] : index
-      %cG = index.constant 2 : index
-      %cN = index.constant 9 : index
-      %k8_0 = index.constant 0 : index
-      %u0_0 = index.add %lr, %k8_0 : index
-      %pre_a0, %pre_b0, %pre_c0 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %u0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
-      %pre_d0, %pre_e0, %pre_f0 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %u0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
-      %ef0 = index.mul %u0_0, %c16 : index
-      %efa0 = index.assume %ef0 [ge(%ef0, 0), le(%ef0, 2288)] : index
-      %x0_0 = vector.load %xv[%token_f, %efa0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
-      %k8_1 = index.constant 8 : index
-      %u0_1 = index.add %lr, %k8_1 : index
-      %pre_a1, %pre_b1, %pre_c1 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %u0_1) : (buffer, offset, index, index) -> (i32, i32, i32)
-      %pre_d1, %pre_e1, %pre_f1 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %u0_1) : (buffer, offset, index, index) -> (i32, i32, i32)
-      %ef1 = index.mul %u0_1, %c16 : index
-      %efa1 = index.assume %ef1 [ge(%ef1, 0), le(%ef1, 2288)] : index
-      %x0_1 = vector.load %xv[%token_f, %efa1] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
       %zero_f = scalar.constant 0.0 : f32
-      %fg, %fu, %r_ga0, %r_gb0, %r_gc0, %r_ua0, %r_ub0, %r_uc0, %r_cx0, %r_ga1, %r_gb1, %r_gc1, %r_ua1, %r_ub1, %r_uc1, %r_cx1 = scf.for %i = [%c0 to %cN step %c1](%pg = %zero_f : f32, %pu = %zero_f : f32, %ga0 = %pre_a0 : i32, %gb0 = %pre_b0 : i32, %gc0 = %pre_c0 : i32, %ua0 = %pre_d0 : i32, %ub0 = %pre_e0 : i32, %uc0 = %pre_f0 : i32, %cx0 = %x0_0 : vector<16xf16>, %ga1 = %pre_a1 : i32, %gb1 = %pre_b1 : i32, %gc1 = %pre_c1 : i32, %ua1 = %pre_d1 : i32, %ub1 = %pre_e1 : i32, %uc1 = %pre_f1 : i32, %cx1 = %x0_1 : vector<16xf16>) -> (f32, f32, i32, i32, i32, i32, i32, i32, vector<16xf16>, i32, i32, i32, i32, i32, i32, vector<16xf16>) {
-        %i1 = index.add %i, %c1 : index
-        %more = index.cmp ult, %i1, %cN : index
-        %inext = scf.select %more, %i1, %cN_last : index
-        %ig = index.mul %i, %cG : index
-        %ing = index.mul %inext, %cG : index
-        %ck0 = index.constant 0 : index
-        %ia0 = index.add %ig, %ck0 : index
-        %ib0 = index.mul %ia0, %c8 : index
-        %unit0 = index.add %ib0, %lr : index
-        %na0 = index.add %ing, %ck0 : index
-        %nb0 = index.mul %na0, %c8 : index
-        %unit_n0 = index.add %nb0, %lr : index
-        %ck1 = index.constant 1 : index
-        %ia1 = index.add %ig, %ck1 : index
-        %ib1 = index.mul %ia1, %c8 : index
-        %unit1 = index.add %ib1, %lr : index
-        %na1 = index.add %ing, %ck1 : index
-        %nb1 = index.mul %na1, %c8 : index
-        %unit_n1 = index.add %nb1, %lr : index
-        %n_a0, %n_b0, %n_c0 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit_n0) : (buffer, offset, index, index) -> (i32, i32, i32)
-        %n_d0, %n_e0, %n_f0 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit_n0) : (buffer, offset, index, index) -> (i32, i32, i32)
-        %en_raw0 = index.mul %unit_n0, %c16 : index
-        %en0 = index.assume %en_raw0 [ge(%en_raw0, 0), le(%en_raw0, 2288)] : index
-        %xn0 = vector.load %xv[%token_f, %en0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
-        %n_a1, %n_b1, %n_c1 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit_n1) : (buffer, offset, index, index) -> (i32, i32, i32)
-        %n_d1, %n_e1, %n_f1 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit_n1) : (buffer, offset, index, index) -> (i32, i32, i32)
-        %en_raw1 = index.mul %unit_n1, %c16 : index
-        %en1 = index.assume %en_raw1 [ge(%en_raw1, 0), le(%en_raw1, 2288)] : index
-        %xn1 = vector.load %xv[%token_f, %en1] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
-        %gcodes0, %gscale0 = func.call @inkling_nvfp4_unit_decode(%ga0, %gb0, %gc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
-        %ucodes0, %uscale0 = func.call @inkling_nvfp4_unit_decode(%ua0, %ub0, %uc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
-        %dg0 = func.call @inkling_unit_dot(%gcodes0, %cx0, %gscale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-        %du0 = func.call @inkling_unit_dot(%ucodes0, %cx0, %uscale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-        %sg0 = scalar.addf %pg, %dg0 : f32
-        %su0 = scalar.addf %pu, %du0 : f32
-        %gcodes1, %gscale1 = func.call @inkling_nvfp4_unit_decode(%ga1, %gb1, %gc1, %unit1) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
-        %ucodes1, %uscale1 = func.call @inkling_nvfp4_unit_decode(%ua1, %ub1, %uc1, %unit1) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
-        %dg1 = func.call @inkling_unit_dot(%gcodes1, %cx1, %gscale1) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-        %du1 = func.call @inkling_unit_dot(%ucodes1, %cx1, %uscale1) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
-        %sg1 = scalar.addf %sg0, %dg1 : f32
-        %su1 = scalar.addf %su0, %du1 : f32
-        scf.yield %sg1, %su1, %n_a0, %n_b0, %n_c0, %n_d0, %n_e0, %n_f0, %xn0, %n_a1, %n_b1, %n_c1, %n_d1, %n_e1, %n_f1, %xn1 : f32, f32, i32, i32, i32, i32, i32, i32, vector<16xf16>, i32, i32, i32, i32, i32, i32, vector<16xf16>
+      %read_ahead = template.apply<@inkling.tune.experts.gate_up_read_ahead>() : () -> (index)
+      %hand = index.cmp eq, %read_ahead, %c0 : index
+      %fg, %fu = scf.if %hand -> (f32, f32) {
+        %cN_last = index.constant 8 : index
+        %cG = index.constant 2 : index
+        %cN = index.constant 9 : index
+        %k8_0 = index.constant 0 : index
+        %u0_0 = index.add %lr, %k8_0 : index
+        %pre_a0, %pre_b0, %pre_c0 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %u0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
+        %pre_d0, %pre_e0, %pre_f0 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %u0_0) : (buffer, offset, index, index) -> (i32, i32, i32)
+        %ef0 = index.mul %u0_0, %c16 : index
+        %efa0 = index.assume %ef0 [ge(%ef0, 0), le(%ef0, 2288)] : index
+        %x0_0 = vector.load %xv[%token_f, %efa0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+        %k8_1 = index.constant 8 : index
+        %u0_1 = index.add %lr, %k8_1 : index
+        %pre_a1, %pre_b1, %pre_c1 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %u0_1) : (buffer, offset, index, index) -> (i32, i32, i32)
+        %pre_d1, %pre_e1, %pre_f1 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %u0_1) : (buffer, offset, index, index) -> (i32, i32, i32)
+        %ef1 = index.mul %u0_1, %c16 : index
+        %efa1 = index.assume %ef1 [ge(%ef1, 0), le(%ef1, 2288)] : index
+        %x0_1 = vector.load %xv[%token_f, %efa1] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+        %hg, %hu, %r_ga0, %r_gb0, %r_gc0, %r_ua0, %r_ub0, %r_uc0, %r_cx0, %r_ga1, %r_gb1, %r_gc1, %r_ua1, %r_ub1, %r_uc1, %r_cx1 = scf.for %i = [%c0 to %cN step %c1](%pg = %zero_f : f32, %pu = %zero_f : f32, %ga0 = %pre_a0 : i32, %gb0 = %pre_b0 : i32, %gc0 = %pre_c0 : i32, %ua0 = %pre_d0 : i32, %ub0 = %pre_e0 : i32, %uc0 = %pre_f0 : i32, %cx0 = %x0_0 : vector<16xf16>, %ga1 = %pre_a1 : i32, %gb1 = %pre_b1 : i32, %gc1 = %pre_c1 : i32, %ua1 = %pre_d1 : i32, %ub1 = %pre_e1 : i32, %uc1 = %pre_f1 : i32, %cx1 = %x0_1 : vector<16xf16>) -> (f32, f32, i32, i32, i32, i32, i32, i32, vector<16xf16>, i32, i32, i32, i32, i32, i32, vector<16xf16>) {
+          %i1 = index.add %i, %c1 : index
+          %more = index.cmp ult, %i1, %cN : index
+          %inext = scf.select %more, %i1, %cN_last : index
+          %ig = index.mul %i, %cG : index
+          %ing = index.mul %inext, %cG : index
+          %ck0 = index.constant 0 : index
+          %ia0 = index.add %ig, %ck0 : index
+          %ib0 = index.mul %ia0, %c8 : index
+          %unit0 = index.add %ib0, %lr : index
+          %na0 = index.add %ing, %ck0 : index
+          %nb0 = index.mul %na0, %c8 : index
+          %unit_n0 = index.add %nb0, %lr : index
+          %ck1 = index.constant 1 : index
+          %ia1 = index.add %ig, %ck1 : index
+          %ib1 = index.mul %ia1, %c8 : index
+          %unit1 = index.add %ib1, %lr : index
+          %na1 = index.add %ing, %ck1 : index
+          %nb1 = index.mul %na1, %c8 : index
+          %unit_n1 = index.add %nb1, %lr : index
+          %n_a0, %n_b0, %n_c0 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit_n0) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %n_d0, %n_e0, %n_f0 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit_n0) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %en_raw0 = index.mul %unit_n0, %c16 : index
+          %en0 = index.assume %en_raw0 [ge(%en_raw0, 0), le(%en_raw0, 2288)] : index
+          %xn0 = vector.load %xv[%token_f, %en0] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+          %n_a1, %n_b1, %n_c1 = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit_n1) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %n_d1, %n_e1, %n_f1 = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit_n1) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %en_raw1 = index.mul %unit_n1, %c16 : index
+          %en1 = index.assume %en_raw1 [ge(%en_raw1, 0), le(%en_raw1, 2288)] : index
+          %xn1 = vector.load %xv[%token_f, %en1] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+          %gcodes0, %gscale0 = func.call @inkling_nvfp4_unit_decode(%ga0, %gb0, %gc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %ucodes0, %uscale0 = func.call @inkling_nvfp4_unit_decode(%ua0, %ub0, %uc0, %unit0) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %dg0 = func.call @inkling_unit_dot(%gcodes0, %cx0, %gscale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %du0 = func.call @inkling_unit_dot(%ucodes0, %cx0, %uscale0) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %sg0 = scalar.addf %pg, %dg0 : f32
+          %su0 = scalar.addf %pu, %du0 : f32
+          %gcodes1, %gscale1 = func.call @inkling_nvfp4_unit_decode(%ga1, %gb1, %gc1, %unit1) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %ucodes1, %uscale1 = func.call @inkling_nvfp4_unit_decode(%ua1, %ub1, %uc1, %unit1) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %dg1 = func.call @inkling_unit_dot(%gcodes1, %cx1, %gscale1) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %du1 = func.call @inkling_unit_dot(%ucodes1, %cx1, %uscale1) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %sg1 = scalar.addf %sg0, %dg1 : f32
+          %su1 = scalar.addf %su0, %du1 : f32
+          scf.yield %sg1, %su1, %n_a0, %n_b0, %n_c0, %n_d0, %n_e0, %n_f0, %xn0, %n_a1, %n_b1, %n_c1, %n_d1, %n_e1, %n_f1, %xn1 : f32, f32, i32, i32, i32, i32, i32, i32, vector<16xf16>, i32, i32, i32, i32, i32, i32, vector<16xf16>
+        }
+        scf.yield %hg, %hu : f32, f32
+      } else {
+        %pg_out, %pu_out = scf.for %i = [%c0 to %c18 step %c1](%pg = %zero_f : f32, %pu = %zero_f : f32) -> (f32, f32) pipeline(%read_ahead) {
+          %i8 = index.mul %i, %c8 : index
+          %unit = index.add %i8, %lr : index
+          %ga, %gb, %gc = func.call @inkling_nvfp4_unit_raw(%w, %gate_byte, %c144, %unit) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %ua, %ub, %uc = func.call @inkling_nvfp4_unit_raw(%w, %up_byte, %c144, %unit) : (buffer, offset, index, index) -> (i32, i32, i32)
+          %e_raw = index.mul %unit, %c16 : index
+          %e = index.assume %e_raw [ge(%e_raw, 0), le(%e_raw, 2288)] : index
+          %xr = vector.load %xv[%token_f, %e] : view<[%n]x[%c2304]xf16> -> vector<16xf16>
+          %gcodes, %gscale = func.call @inkling_nvfp4_unit_decode(%ga, %gb, %gc, %unit) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %ucodes, %uscale = func.call @inkling_nvfp4_unit_decode(%ua, %ub, %uc, %unit) : (i32, i32, i32, index) -> (vector<16xf16>, f32)
+          %dg = func.call @inkling_unit_dot(%gcodes, %xr, %gscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %du = func.call @inkling_unit_dot(%ucodes, %xr, %uscale) : (vector<16xf16>, vector<16xf16>, f32) -> (f32)
+          %sg = scalar.addf %pg, %dg : f32
+          %su = scalar.addf %pu, %du : f32
+          scf.yield %sg, %su : f32, f32
+        }
+        scf.yield %pg_out, %pu_out : f32, f32
       }
       %fg8 = vector.insert %fg into %zero8[0] : f32, vector<8xf32>
       %fu8 = vector.insert %fu into %zero8[0] : f32, vector<8xf32>
