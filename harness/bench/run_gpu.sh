@@ -11,11 +11,12 @@ batch=${BATCH:-64}
 ring_bytes=${RING_BYTES:-402653184}
 min_time_ms=${MIN_TIME_MS:-500}
 kernel_log=${KERNEL_LOG:-sudo -n journalctl -k --no-pager}
+allowed=${ALLOWED_ORDINALS:-"0 3"}
 linked=$out/$module.loombc
 
-case $ordinal in
-  0 | 3) ;;
-  *) echo "only loom ordinals 0 and 3 may be used" >&2; exit 2 ;;
+case " $allowed " in
+  *" $ordinal "*) ;;
+  *) echo "loom ordinal $ordinal is not allowed; set ALLOWED_ORDINALS (now: $allowed)" >&2; exit 2 ;;
 esac
 
 [ -f "$linked" ] || { echo "missing $linked, run compile_all.sh first" >&2; exit 2; }
