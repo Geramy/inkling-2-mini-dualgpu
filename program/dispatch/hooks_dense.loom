@@ -12,9 +12,13 @@ kernel.decl @inkling_gemm_wmma_bf16(%n_rows: index, %cols_cap: index) launch(%co
 
 kernel.decl @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer)
 
+kernel.decl @inkling_gemv_attn_group_s18(%conv_on: index, %per_unit: index) launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer)
+
 kernel.decl @inkling_gemv_bf16(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
 
 kernel.decl @inkling_gemv_q8_0(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @inkling_gemv_q8_0_s18(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
 
 kernel.decl @inkling_gemv_split_bf16(%n_rows: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
 
@@ -87,6 +91,8 @@ template.decl @inkling.dense.gemv.xs_wg_per_unit() -> (index)
 
 template.decl @inkling.dense.group.wg_per_unit() -> (index)
 
+template.decl @inkling.tune.dense.gemv.slots() -> (index)
+
 // Dense area hooks (embedding, head, projections and norms).
 command.def public target(@inkling_execution) @inkling_hook_embed() launch(%parameters: buffer, %metadata: buffer, %tokens: buffer, %embd: buffer, %cur: buffer) {
   %cap = config.get @inkling.tokens : index
@@ -146,6 +152,9 @@ command.def public target(@inkling_execution) @inkling_hook_head() launch(%param
   %i200064 = index.constant 200064 : index
   %i8 = index.constant 8 : index
   %per_unit = template.apply<@inkling.dense.gemv.xs_wg_per_unit>() : () -> (index)
+  %slots = template.apply<@inkling.tune.dense.gemv.slots>() : () -> (index)
+  %slots18 = index.constant 18 : index
+  %gemv_s18 = index.cmp eq, %slots, %slots18 : index
   %dense = config.get @inkling.dense_type : index
   %i2 = index.constant 2 : index
   %c30 = scalar.constant 30.0 : f32
@@ -191,7 +200,11 @@ command.def public target(@inkling_execution) @inkling_hook_head() launch(%param
   }
   scf.if %small5 {
     scf.if %isq86 {
+  scf.if %gemv_s18 {
+  kernel.launch @inkling_gemv_q8_0_s18[%vocab_count, %i2304, %per_unit](%sel, %o0, %i2304, %vocab_count, %wo_q8, %o0, %i2304, %logit_org, %i200064, %i2, %c30, %pick7, %xn, %logits) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  } else {
   kernel.launch @inkling_gemv_q8_0[%vocab_count, %i2304, %per_unit](%sel, %o0, %i2304, %vocab_count, %wo_q8, %o0, %i2304, %logit_org, %i200064, %i2, %c30, %pick7, %xn, %logits) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  }
     } else {
   kernel.launch @inkling_gemv_bf16[%vocab_count, %i2304, %per_unit](%sel, %o0, %i2304, %vocab_count, %wo_bf, %o0, %i2304, %logit_org, %i200064, %i2, %c30, %pick7, %xn, %logits) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
     }
@@ -282,6 +295,9 @@ command.def public target(@inkling_execution) @inkling_hook_proj(%layer: index, 
   %col2 = index.scale %i2, %colbytes : index, offset -> offset
   %xo_v = scf.select %kv_col, %col2, %o0 : offset
   %per_unit = template.apply<@inkling.dense.group.wg_per_unit>() : () -> (index)
+  %slots = template.apply<@inkling.tune.dense.gemv.slots>() : () -> (index)
+  %slots18 = index.constant 18 : index
+  %gemv_s18 = index.cmp eq, %slots, %slots18 : index
   %i2304 = index.constant 2304 : index
   %i3072 = index.constant 3072 : index
   %c30 = scalar.constant 30.0 : f32
@@ -379,13 +395,21 @@ command.def public target(@inkling_execution) @inkling_hook_proj(%layer: index, 
   %wb14 = command.parameter.base %w13 : view<32x2304xbf16> -> buffer
   %w15 = command.parameter %parameters, "blk.{}.attn_v_conv_proj.weight"[%layer] : view<32x2304xbf16>
   %wb16 = command.parameter.base %w15 : view<32x2304xbf16> -> buffer
+  scf.if %gemv_s18 {
+  kernel.launch @inkling_gemv_attn_group_s18[%i1, %per_unit](%i1, %metadata, %o0, %i2304, %o0, %xo_k, %xo_v, %wb2, %wb4, %wb6, %wb10, %wb12, %wb8, %wb14, %wb16, %xn, %q, %r, %gate, %k, %v, %small, %ob, %y) : [index, index](index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
   kernel.launch @inkling_gemv_attn_group[%i1, %per_unit](%i1, %metadata, %o0, %i2304, %o0, %xo_k, %xo_v, %wb2, %wb4, %wb6, %wb10, %wb12, %wb8, %wb14, %wb16, %xn, %q, %r, %gate, %k, %v, %small, %ob, %y) : [index, index](index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
   } else {
   %w17 = command.parameter %parameters, "blk.{}.attn_k.weight"[%layer] : view<1024x72x34xi8>
   %wb18 = command.parameter.base %w17 : view<1024x72x34xi8> -> buffer
   %w19 = command.parameter %parameters, "blk.{}.attn_v.weight"[%layer] : view<1024x72x34xi8>
   %wb20 = command.parameter.base %w19 : view<1024x72x34xi8> -> buffer
+  scf.if %gemv_s18 {
+  kernel.launch @inkling_gemv_attn_group_s18[%i0, %per_unit](%i0, %metadata, %o0, %i2304, %o0, %xo_k, %xo_v, %wb2, %wb4, %wb6, %wb18, %wb20, %wb8, %wb8, %wb8, %xn, %q, %r, %gate, %k, %v, %small, %ob, %y) : [index, index](index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  } else {
   kernel.launch @inkling_gemv_attn_group[%i0, %per_unit](%i0, %metadata, %o0, %i2304, %o0, %xo_k, %xo_v, %wb2, %wb4, %wb6, %wb18, %wb20, %wb8, %wb8, %wb8, %xn, %q, %r, %gate, %k, %v, %small, %ob, %y) : [index, index](index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
   }
   } else {
   %small21 = index.cmp ule, %cap, %i8 : index
@@ -645,6 +669,9 @@ command.def public target(@inkling_execution) @inkling_hook_oproj(%layer: index,
   %i2304 = index.constant 2304 : index
   %i3072 = index.constant 3072 : index
   %per_unit = template.apply<@inkling.dense.gemv.xs_wg_per_unit>() : () -> (index)
+  %slots = template.apply<@inkling.tune.dense.gemv.slots>() : () -> (index)
+  %slots18 = index.constant 18 : index
+  %gemv_s18 = index.cmp eq, %slots, %slots18 : index
   %dense = config.get @inkling.dense_type : index
   %i0 = index.constant 0 : index
   %c30 = scalar.constant 30.0 : f32
@@ -675,7 +702,11 @@ command.def public target(@inkling_execution) @inkling_hook_oproj(%layer: index,
   }
   scf.if %small1 {
     scf.if %isq82 {
+  scf.if %gemv_s18 {
+  kernel.launch @inkling_gemv_q8_0_s18[%i2304, %oproj_cols, %per_unit](%metadata, %o0, %oproj_cols, %i2304, %o0, %oproj_input_origin, %i3072, %o0, %i2304, %i0, %c30, %pick3, %ab, %ob) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  } else {
   kernel.launch @inkling_gemv_q8_0[%i2304, %oproj_cols, %per_unit](%metadata, %o0, %oproj_cols, %i2304, %o0, %oproj_input_origin, %i3072, %o0, %i2304, %i0, %c30, %pick3, %ab, %ob) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  }
     } else {
   kernel.launch @inkling_gemv_bf16[%i2304, %oproj_cols, %per_unit](%metadata, %o0, %oproj_cols, %i2304, %o0, %oproj_input_origin, %i3072, %o0, %i2304, %i0, %c30, %pick3, %ab, %ob) : [index, index, index](buffer, offset, index, index, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
     }
