@@ -3,5 +3,3 @@ amdgpu.target<gfx11-generic> @inkling_dense_gfx11
 
 amdgpu.target<gfx12-generic> @inkling_dense_gfx12
 
-// Values tuned on the W7900. Providers for this profile take priority over the gfx11 ones.
-amdgpu.target<gfx1100> @inkling_dense_gfx1100

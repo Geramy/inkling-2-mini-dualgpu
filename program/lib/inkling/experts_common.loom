@@ -8,22 +8,15 @@ target.decl @inkling_experts_gfx11
 
 target.decl @inkling_experts_gfx12
 
-target.decl @inkling_experts_gfx1100
-
 // Units of NVFP4 weight loads the single-route decode loops keep in flight; 0 selects their hand-scheduled one-ahead loops.
 template.decl @inkling.tune.experts.gate_up_read_ahead() -> (index)
 
 template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_gate_up_read_ahead_gfx11() -> (index) {
-  %value = index.constant 0 : index
+  %value = index.constant 4 : index
   template.return %value : index
 }
 
 template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_gate_up_read_ahead_gfx12() -> (index) {
-  %value = index.constant 0 : index
-  template.return %value : index
-}
-
-template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx1100) priority(30) @inkling_experts_gate_up_read_ahead_gfx1100() -> (index) {
   %value = index.constant 4 : index
   template.return %value : index
 }
@@ -31,16 +24,11 @@ template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_ex
 template.decl @inkling.tune.experts.down_read_ahead() -> (index)
 
 template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_down_read_ahead_gfx11() -> (index) {
-  %value = index.constant 0 : index
+  %value = index.constant 5 : index
   template.return %value : index
 }
 
 template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_down_read_ahead_gfx12() -> (index) {
-  %value = index.constant 0 : index
-  template.return %value : index
-}
-
-template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx1100) priority(30) @inkling_experts_down_read_ahead_gfx1100() -> (index) {
   %value = index.constant 5 : index
   template.return %value : index
 }
@@ -49,16 +37,11 @@ template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_exper
 template.decl @inkling.experts.nvfp4_codes(%w0: i32, %w1: i32) -> (vector<16xf16>)
 
 template.def<@inkling.experts.nvfp4_codes> device target(@inkling_experts_gfx11) priority(20) @inkling_nvfp4_codes_gfx11(%w0: i32, %w1: i32) -> (vector<16xf16>) {
-  %codes = func.call @inkling_nvfp4_codes_fast(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
+  %codes = func.call @inkling_nvfp4_codes_bytes(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
   template.return %codes : vector<16xf16>
 }
 
 template.def<@inkling.experts.nvfp4_codes> device target(@inkling_experts_gfx12) priority(20) @inkling_nvfp4_codes_gfx12(%w0: i32, %w1: i32) -> (vector<16xf16>) {
-  %codes = func.call @inkling_nvfp4_codes_fast(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
-  template.return %codes : vector<16xf16>
-}
-
-template.def<@inkling.experts.nvfp4_codes> device target(@inkling_experts_gfx1100) priority(30) @inkling_nvfp4_codes_gfx1100(%w0: i32, %w1: i32) -> (vector<16xf16>) {
   %codes = func.call @inkling_nvfp4_codes_bytes(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
   template.return %codes : vector<16xf16>
 }
@@ -67,16 +50,11 @@ template.def<@inkling.experts.nvfp4_codes> device target(@inkling_experts_gfx110
 template.decl @inkling.experts.nvfp4_scale14(%word: i32, %sub: index) -> (f32)
 
 template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx11) priority(20) @inkling_nvfp4_scale14_gfx11(%word: i32, %sub: index) -> (f32) {
-  %scale = func.call @inkling_nvfp4_scale14_convert(%word, %sub) : (i32, index) -> (f32)
+  %scale = func.call @inkling_nvfp4_scale14_bits(%word, %sub) : (i32, index) -> (f32)
   template.return %scale : f32
 }
 
 template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx12) priority(20) @inkling_nvfp4_scale14_gfx12(%word: i32, %sub: index) -> (f32) {
-  %scale = func.call @inkling_nvfp4_scale14_convert(%word, %sub) : (i32, index) -> (f32)
-  template.return %scale : f32
-}
-
-template.def<@inkling.experts.nvfp4_scale14> device target(@inkling_experts_gfx1100) priority(30) @inkling_nvfp4_scale14_gfx1100(%word: i32, %sub: index) -> (f32) {
   %scale = func.call @inkling_nvfp4_scale14_bits(%word, %sub) : (i32, index) -> (f32)
   template.return %scale : f32
 }

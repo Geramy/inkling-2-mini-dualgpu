@@ -141,11 +141,11 @@ curl -s http://10.6.132.151:8000/router/status
 tail -f ~/tp/service-a/loom-serve.log ~/tp/service-b/loom-serve.log
 ```
 
-The units are deliberately not enabled at boot. The host hard-reset five times on
-2026-12-02 and an auto-started service reloads its weights after every reset, so
-a reset could chain into the next. Enable them with `systemctl --user enable` once
-the cause is found. The replica units restart on failure at most three times in
-fifteen minutes, one minute apart.
+Replica A and the router are enabled at boot (`systemctl --user enable
+loom-serve-a loom-router`; linger is on for `gloveles`). The replica units restart
+on failure at most three times in fifteen minutes, one minute apart. Benchmarks
+on cards 0 and 3 take `~/gpu-pair03.lock`, stop `loom-router loom-serve-a`, and
+start them again when done.
 
 Cards 1 (`03:00.0`) and 2 (`c3:00.0`) are out of service: card 1 left the bus
 twice on 2026-12-03, once with no load, and card 2 reported uncorrectable VRAM

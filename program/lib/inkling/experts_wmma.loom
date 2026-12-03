@@ -4,8 +4,6 @@
 
 amdgpu.target<gfx11-generic> @inkling_experts_gfx11
 amdgpu.target<gfx12-generic> @inkling_experts_gfx12
-amdgpu.target<gfx1100> @inkling_experts_gfx1100
-
 template.decl @inkling.mma.zero_acc() -> (vector<8xf32>)
 
 template.def<@inkling.mma.zero_acc> device target(@inkling_experts_gfx11) requires [#target.subgroup.size<32>] priority(20) @inkling_mma_zero_acc_gfx11() -> (vector<8xf32>) {

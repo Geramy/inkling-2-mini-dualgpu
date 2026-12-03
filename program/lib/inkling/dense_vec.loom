@@ -44,8 +44,6 @@ target.decl @inkling_dense_gfx11
 
 target.decl @inkling_dense_gfx12
 
-target.decl @inkling_dense_gfx1100
-
 template.decl @inkling.dense.gemv.xs_wg_per_unit() -> (index)
 
 template.def<@inkling.dense.gemv.xs_wg_per_unit> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_xs_wg_per_unit_gfx11() -> (index) {
@@ -75,16 +73,11 @@ template.def<@inkling.dense.group.wg_per_unit> device target(@inkling_dense_gfx1
 template.decl @inkling.tune.dense.gemv.slots() -> (index)
 
 template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_slots_gfx11() -> (index) {
-  %value = index.constant 16 : index
+  %value = index.constant 18 : index
   template.return %value : index
 }
 
 template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_slots_gfx12() -> (index) {
-  %value = index.constant 16 : index
-  template.return %value : index
-}
-
-template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_slots_gfx1100() -> (index) {
   %value = index.constant 18 : index
   template.return %value : index
 }
@@ -165,16 +158,11 @@ func.def public inline @inkling_dense_mv_xs_stage_index(%p: index, %col: index, 
 template.decl @inkling.tune.dense.gemv.q8_form() -> (index)
 
 template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_q8_form_gfx11() -> (index) {
-  %value = index.constant 0 : index
+  %value = index.constant 1 : index
   template.return %value : index
 }
 
 template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_q8_form_gfx12() -> (index) {
-  %value = index.constant 0 : index
-  template.return %value : index
-}
-
-template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_q8_form_gfx1100() -> (index) {
   %value = index.constant 1 : index
   template.return %value : index
 }
@@ -183,16 +171,11 @@ template.def<@inkling.tune.dense.gemv.q8_form> device target(@inkling_dense_gfx1
 template.decl @inkling.tune.dense.gemv.q8_scatter() -> (index)
 
 template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_q8_scatter_gfx11() -> (index) {
-  %value = index.constant 0 : index
+  %value = index.constant 1 : index
   template.return %value : index
 }
 
 template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_q8_scatter_gfx12() -> (index) {
-  %value = index.constant 0 : index
-  template.return %value : index
-}
-
-template.def<@inkling.tune.dense.gemv.q8_scatter> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_q8_scatter_gfx1100() -> (index) {
   %value = index.constant 1 : index
   template.return %value : index
 }
