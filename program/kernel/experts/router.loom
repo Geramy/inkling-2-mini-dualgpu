@@ -171,7 +171,14 @@ func.def public inline @inkling_router_select_one(%n: index, %token_raw: index, 
     %m = kernel.subgroup.reduce<maxnumf> %bv_local : f32
     %hit = scalar.cmpf oeq, %bv_local, %m : f32
     %mask = kernel.subgroup.vote.ballot %hit : i1 -> i32
-    %win_lane_raw = scalar.cttzi %mask : i32
+    // A token whose every logit is NaN, which is what a failed reduce leaves in
+    // the hidden state, votes no lane, and cttz of an empty ballot is 32. Lane 0
+    // stands in, so the id stays inside [0, 128) for the kernels that index with
+    // it while the NaN weight keeps the row poisoned.
+    %vote_found = scalar.cttzi %mask : i32
+    %no_vote = scalar.constant 0 : i32
+    %empty_vote = scalar.cmpi eq, %mask, %no_vote : i32
+    %win_lane_raw = scf.select %empty_vote, %no_vote, %vote_found : i32
     %win_lane = scalar.assume %win_lane_raw [range(%win_lane_raw, 0, 31)] : i32
     %gi = scalar.addi %base32, %bi_local : i32
     %win = kernel.subgroup.broadcast %gi from %win_lane : i32, i32

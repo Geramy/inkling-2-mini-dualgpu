@@ -1,0 +1,93 @@
+// Router selection on a poisoned row. A failed reduce writes NaN into the hidden state, so every router logit of a token can be NaN; the selected expert ids must still lie in [0, 128) for the expert kernels that index with them. Run under --sanitizer=access: a failure is an out-of-bounds access. The finite cases are the controls.
+
+kernel.decl @inkling_router_select(%n: index) launch(%n: index, %logits: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
+
+kernel.decl @inkling_experts_routes() launch(%n: index, %tile: index, %ids: buffer, %tasks: buffer)
+
+kernel.decl @inkling_experts_gate_up(%n: index) launch(%n: index, %wtype: index, %x: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %act: buffer)
+
+kernel.decl @inkling_experts_down(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
+
+kernel.decl @inkling_experts_gate_up_wmma(%n: index) launch(%n: index, %wtype: index, %x: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %act: buffer)
+
+kernel.decl @inkling_experts_down_wmma(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
+
+// 64 tokens: the matrix-operation path with 64-route records.
+check.case public @router_nan_wide_case {
+  %n = check.literal value(64) : index
+  %seed = check.param.seed base(9330) count(1) : i64
+  %tile = check.literal value(64) : index
+  %wtype = check.literal value(0) : index
+  %nan_bits = check.generate.fill value(2143289344) : tensor<8192xi32>
+  %bias = check.generate.fill value(0.0) : tensor<128xf32>
+  %ids = check.generate.fill value(0) : tensor<512xi32>
+  %wts = check.generate.fill value(0.0) : tensor<512xf32>
+  %tasks = check.generate.fill value(0) : tensor<33796xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<147456xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<191102976xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<95551488xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<589824xf16>
+  %dout = check.generate.fill value(0.0) : tensor<1179648xf32>
+  kernel.launch @inkling_router_select[%n](%n, %nan_bits, %bias, %ids, %wts) : [index](index, tensor<8192xi32>, tensor<128xf32>, tensor<512xi32>, tensor<512xf32>)
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<512xi32>, tensor<33796xi32>)
+  kernel.launch @inkling_experts_gate_up_wmma[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<147456xf16>, tensor<33796xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<589824xf16>)
+  kernel.launch @inkling_experts_down_wmma[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<589824xf16>, tensor<33796xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<1179648xf32>)
+  check.return
+}
+
+check.benchmark<@router_nan_wide_case> @router_nan_wide
+
+check.case public @router_finite_wide_case {
+  %n = check.literal value(64) : index
+  %seed = check.param.seed base(9331) count(1) : i64
+  %tile = check.literal value(64) : index
+  %wtype = check.literal value(0) : index
+  %logits = check.generate.random.uniform seed(%seed) range(-4.0 to 4.0) : tensor<8192xf32>
+  %bias = check.generate.fill value(0.0) : tensor<128xf32>
+  %ids = check.generate.fill value(0) : tensor<512xi32>
+  %wts = check.generate.fill value(0.0) : tensor<512xf32>
+  %tasks = check.generate.fill value(0) : tensor<33796xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<147456xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<191102976xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<95551488xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<589824xf16>
+  %dout = check.generate.fill value(0.0) : tensor<1179648xf32>
+  kernel.launch @inkling_router_select[%n](%n, %logits, %bias, %ids, %wts) : [index](index, tensor<8192xf32>, tensor<128xf32>, tensor<512xi32>, tensor<512xf32>)
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<512xi32>, tensor<33796xi32>)
+  kernel.launch @inkling_experts_gate_up_wmma[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<147456xf16>, tensor<33796xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<589824xf16>)
+  kernel.launch @inkling_experts_down_wmma[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<589824xf16>, tensor<33796xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<1179648xf32>)
+  check.return
+}
+
+check.benchmark<@router_finite_wide_case> @router_finite_wide
+
+// 16 tokens: the scalar path with 8-route records.
+check.case public @router_nan_mid_case {
+  %n = check.literal value(16) : index
+  %seed = check.param.seed base(9332) count(1) : i64
+  %tile = check.literal value(8) : index
+  %wtype = check.literal value(0) : index
+  %nan_bits = check.generate.fill value(2143289344) : tensor<2048xi32>
+  %bias = check.generate.fill value(0.0) : tensor<128xf32>
+  %ids = check.generate.fill value(0) : tensor<128xi32>
+  %wts = check.generate.fill value(0.0) : tensor<128xf32>
+  %tasks = check.generate.fill value(0) : tensor<33796xi32>
+  %x = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<36864xf16>
+  %w_gate_up = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<191102976xi8>
+  %w_down = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<95551488xi8>
+  %scale_gate_up = check.generate.fill value(1.0) : tensor<128xf32>
+  %scale_down = check.generate.fill value(1.0) : tensor<128xf32>
+  %act = check.generate.fill value(0.0) : tensor<147456xf16>
+  %dout = check.generate.fill value(0.0) : tensor<294912xf32>
+  kernel.launch @inkling_router_select[%n](%n, %nan_bits, %bias, %ids, %wts) : [index](index, tensor<2048xi32>, tensor<128xf32>, tensor<128xi32>, tensor<128xf32>)
+  kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<128xi32>, tensor<33796xi32>)
+  kernel.launch @inkling_experts_gate_up[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<36864xf16>, tensor<33796xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<147456xf16>)
+  kernel.launch @inkling_experts_down[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<147456xf16>, tensor<33796xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<294912xf32>)
+  check.return
+}
+
+check.benchmark<@router_nan_mid_case> @router_nan_mid
