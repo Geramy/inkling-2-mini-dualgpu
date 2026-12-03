@@ -1,8 +1,9 @@
 #!/bin/bash
-# usage: run_cfg.sh LABEL PORT GPUS(comma list, 1 or 2) [PROGRAM_DIR]
+# usage: [BIN=path SERVE_FLAGS=... ROWS=8 NONSPECIAL=1] run_cfg.sh LABEL PORT GPUS(comma list, 1 or 2) [PROGRAM_DIR]
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
 LABEL=$1; PORT=$2; GPUS=$3; PROG=${4:-}
+BIN=${BIN:-$HOME/tp/loom-serve}
 D=$HOME/tp/bench/$LABEL; mkdir -p "$D" "$HOME/analysis"
 PKG=$HOME/tp/pkg-tp
 if [ -n "$PROG" ]; then
@@ -11,9 +12,9 @@ if [ -n "$PROG" ]; then
 fi
 python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"
 IFS=, read -r _ G1 <<< "$GPUS"
-ARGS="--devices=$D/devices.json --model=$D/deploy-s0.json"
+ARGS="--devices=$D/devices.json --model=$D/deploy-s0.json ${SERVE_FLAGS:-}"
 [ -n "${G1:-}" ] && ARGS="$ARGS --model=$D/deploy-s1.json"
-nohup setsid "$HOME/tp/loom-serve" $ARGS --listen=127.0.0.1:$PORT > "$D/server.log" 2>&1 < /dev/null &
+nohup setsid "$BIN" $ARGS --listen=127.0.0.1:$PORT > "$D/server.log" 2>&1 < /dev/null &
 SP=$!
 for i in $(seq 1 120); do
   grep -q '"event":"ready"' "$D/server.log" 2>/dev/null && break
@@ -21,4 +22,4 @@ for i in $(seq 1 120); do
   sleep 1
 done
 PORT=$PORT MODEL=bench0 python3 -I "$H/bench.py" "$LABEL" || echo "bench failed"
-pkill -f "devices=$D/devices.json"; sleep 3
+kill $SP; sleep 3
