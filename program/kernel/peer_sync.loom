@@ -437,7 +437,11 @@ kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %published: buffer, %base: offset) {
+  %c0 = index.constant 0 : index
   %c4 = index.constant 4 : offset
+  %c8i = index.constant 8 : index
+  %c16 = index.constant 16 : offset
+  %c32 = index.constant 32 : offset
   %threads = index.constant 256 : index
   %hidden = config.get @inkling.hidden : index
   %row = kernel.workgroup.id<x> : index
@@ -447,7 +451,22 @@ kernel.def export("inkling_peer_copy") @inkling_peer_copy(%rows: index) {
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %pub_row_bytes = index.scale %hidden, %c2 : index, offset -> offset
   %pub_row_origin = index.scale %row, %pub_row_bytes : index, offset -> offset
-  scf.for %w = [%lane to %hidden step %threads] {
+  %vectors = index.div %hidden, %c8i : index
+  %whole = index.mul %vectors, %c8i : index
+  scf.for %v = [%lane to %vectors step %threads] {
+    %byte = index.scale %v, %c32 : index, offset -> offset
+    %at = index.add %row_origin, %byte : offset
+    %from = buffer.view %partial[%at] : buffer -> view<8xf32>
+    %pub_byte = index.scale %v, %c16 : index, offset -> offset
+    %pub_off = index.add %pub_row_origin, %pub_byte : offset
+    %pub_at = index.add %pub_off, %base : offset
+    %to = buffer.view %published[%pub_at] : buffer -> view<8xbf16>
+    %wide = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
+    %narrow = vector.fptrunc %wide : vector<8xf32> to vector<8xbf16>
+    vector.store %narrow, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xbf16>, view<8xbf16>
+  }
+  %tail = index.add %whole, %lane : index
+  scf.for %w = [%tail to %hidden step %threads] {
     %byte = index.scale %w, %c4 : index, offset -> offset
     %at = index.add %row_origin, %byte : offset
     %from = buffer.view %partial[%at] : buffer -> view<1xf32>
