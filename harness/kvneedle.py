@@ -46,13 +46,25 @@ def request(method, path, body=None, headers=None):
         timeout=TIMEOUT)
 
 
-def chat(messages, headers=None):
+def chat_message(messages, headers=None):
     body = {"model": MODEL, "messages": messages, "max_tokens": MAX_TOKENS,
             "temperature": 0, "reasoning_effort": REASONING}
     reply = json.loads(request("POST", "/v1/chat/completions", body, headers).read())
     usage = reply["usage"]
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-    return reply["choices"][0]["message"].get("content") or "", usage["prompt_tokens"], cached
+    return reply["choices"][0]["message"], usage["prompt_tokens"], cached
+
+
+def chat(messages, headers=None):
+    message, prompt_tokens, cached = chat_message(messages, headers)
+    return message.get("content") or "", prompt_tokens, cached
+
+
+def history_message(message):
+    entry = {"role": "assistant", "content": message.get("content") or ""}
+    if message.get("reasoning_content"):
+        entry["reasoning_content"] = message["reasoning_content"]
+    return entry
 
 
 def failure(error):
