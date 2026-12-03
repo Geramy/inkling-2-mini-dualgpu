@@ -7,7 +7,8 @@ import time
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 
-from kvneedle import FOLLOW_UP, SEED, chat, context, failure, judge, request
+from kvneedle import (FOLLOW_UP, SEED, chat, chat_message, context, failure,
+                      history_message, judge, request)
 
 USERS = int(os.environ.get("USERS", "16"))
 SIZES = [int(x) for x in os.environ.get("SIZES", "1000,4000,8000,12000").split(",")]
@@ -28,19 +29,19 @@ def plant(user):
     first = context(user, SIZES[user % len(SIZES)])
     record = {"user": user, "first": first}
     try:
-        answer, prompt_tokens, _ = chat([{"role": "user", "content": first}],
-                                        {"X-Loom-Session": f"s{user}"})
-        record.update(prompt_tokens=prompt_tokens, answer=answer)
-        record["planted_ok"] = judge(user, answer)[0]
+        message, prompt_tokens, _ = chat_message([{"role": "user", "content": first}],
+                                                 {"X-Loom-Session": f"s{user}"})
+        record.update(prompt_tokens=prompt_tokens, assistant=history_message(message))
+        record["planted_ok"] = judge(user, message.get("content") or "")[0]
     except Exception as error:
         record.update(failure(error))
     return record
 
 
-def control(path, headers=None, attempts=40):
+def control(path, headers=None, attempts=40, method="POST"):
     for attempt in range(attempts):
         try:
-            return request("POST", path, None, headers).read()
+            return request(method, path, None, headers).read()
         except urllib.error.HTTPError as error:
             if error.code != 503 or attempt == attempts - 1:
                 raise
@@ -70,7 +71,7 @@ def prepare(user):
 def resume(record):
     user = record["user"]
     history = [{"role": "user", "content": record["first"]},
-               {"role": "assistant", "content": record["answer"]},
+               record["assistant"],
                {"role": "user", "content": FOLLOW_UP}]
     try:
         answer, prompt_tokens, cached = chat(history, {"X-Loom-Checkpoint": f"c{user}"})
@@ -83,10 +84,10 @@ def resume(record):
 
 def release(user):
     try:
-        request("DELETE", f"/v1/checkpoints/c{user}").read()
-        return True
-    except Exception:
-        return False
+        control(f"/v1/checkpoints/c{user}", method="DELETE")
+        return {"user": user, "released": True}
+    except Exception as error:
+        return {"user": user, "released": False, **failure(error)}
 
 
 def main():
@@ -125,7 +126,9 @@ def main():
         foreign_code_returned=len(foreign),
         resume_prompt_tokens=sum(r.get("prompt_tokens", 0) for r in ok),
         resume_cached_tokens=sum(r.get("cached", 0) for r in ok),
-        released=sum(1 for r in released if r),
+        released=sum(1 for r in released if r["released"]),
+        release_errors=[{k: r[k] for k in ("user", "status", "error") if k in r}
+                        for r in released if not r["released"]][:3],
         spill_files_after_release=len(spill_files()),
         failure_samples=[{"user": r["user"], "status": r["status"], "error": r.get("error", "")[:160]}
                          for r in failed[:3]])
