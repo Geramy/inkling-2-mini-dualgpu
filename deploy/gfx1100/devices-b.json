@@ -7,12 +7,12 @@
     "store.0": {
       "devices": ["gpu0"],
       "placement": {"device": "gpu0"},
-      "memory_bytes": "38gib"
+      "memory_bytes": "44gib"
     },
     "store.1": {
       "devices": ["gpu1"],
       "placement": {"device": "gpu1"},
-      "memory_bytes": "38gib"
+      "memory_bytes": "44gib"
     },
     "ring.0": {
       "devices": ["gpu0", "gpu1"],

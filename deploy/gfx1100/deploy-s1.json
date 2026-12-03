@@ -9,10 +9,10 @@
   },
   "definition": {
     "kind": "text",
-    "context_capacity": 32768,
-    "rows": 16,
+    "context_capacity": 262144,
+    "rows": 8,
     "pending_requests": 128,
-    "checkpoint_capacity": 64,
+    "checkpoint_capacity": 20,
     "nonspecial_tokens": [
       "<|message_user|>",
       "<|message_model|>",
