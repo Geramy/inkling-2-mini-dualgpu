@@ -310,9 +310,9 @@ func.def public inline @inkling_peer_await(%flags: buffer, %shard: index, %shard
       // running the remainder out. The counted form this replaces had no
       // break, which made %limit a cost paid on every gate rather than a
       // deadline reached only when a peer failed to arrive.
-      %final_i, %last = scf.while(%i = %c0 : index) -> (index, i32) {
+      %final_i, %settled = scf.while(%i = %c0 : index) -> (index, i32) {
         %under = index.cmp ult, %i, %limit : index
-        %seen = view.atomic.load %slot[0] {ordering = relaxed, scope = system} : view<1xi32> -> i32
+        %seen = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
         %delta = scalar.subi %seen, %target : i32
         %behind = scalar.cmpi slt, %delta, %zero32 : i32
         %more = scalar.andi %under, %behind : i1
@@ -321,12 +321,6 @@ func.def public inline @inkling_peer_await(%flags: buffer, %shard: index, %shard
         %next = index.add %visited, %c1 : index
         scf.yield %next : index
       }
-      // One acquire for the whole wait. The counters are monotone releases, so
-      // observing any value at or past %target orders this card after
-      // everything the peer published at or before it. Unconditional because a
-      // non-relaxed atomic load carries LOOM_TRAIT_MEMORY_FENCE and so is not
-      // sunk into the branch below.
-      %settled = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
       %polls32 = index.cast %final_i : index to i32
       func.call @inkling_peer_note(%flags, %shard, %w_polls, %polls32) : (buffer, index, index, i32)
       // The counter only reaches the limit when the condition kept finding the
