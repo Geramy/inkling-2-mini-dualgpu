@@ -1,8 +1,8 @@
-// Dense kernels of the program at their per-card tensor-parallel shapes, 2 shards, shard 0. per_unit is the gfx11 workgroup target of kernel/dense/gemv.loom and lib/inkling/dense_vec.loom.
+// Dense kernels of the program at their per-card tensor-parallel shapes, 2 shards, shard 0. The GEMV kernels and per_unit are the ones the hooks select on gfx1100 (lib/inkling/dense_vec.loom).
 
-kernel.decl @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer)
+kernel.decl @inkling_gemv_attn_group_s18(%conv_on: index, %per_unit: index) launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer)
 
-kernel.decl @inkling_gemv_q8_0(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
+kernel.decl @inkling_gemv_q8_0_s18(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
 
 kernel.decl @inkling_gemm_q8_0(%n_rows: index, %cols_cap: index) launch(%control: buffer, %count_origin: offset, %k_size_in: index, %n_rows_in: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer)
 
@@ -37,7 +37,7 @@ check.case public @bench_qkv_group_case {
   %stride = check.literal value(2304) : index
   %xo_k = check.literal value(0) : offset
   %xo_v = check.literal value(0) : offset
-  kernel.launch @inkling_gemv_attn_group[%conv_on, %per_unit](%conv_on, %control, %zero, %stride, %zero, %xo_k, %xo_v, %w_q, %w_rel, %w_gate, %w_k, %w_v, %w_sink, %w_kc, %w_vc, %input, %o_q, %o_rel, %o_gate, %o_k, %o_v, %o_sink, %o_kc, %o_vc) : [index, index](index, tensor<16xi32>, offset, index, offset, offset, offset, tensor<7520256xi8>, tensor<940032xi8>, tensor<7520256xi8>, tensor<2506752xi8>, tensor<2506752xi8>, tensor<110592xi8>, tensor<147456xi8>, tensor<147456xi8>, tensor<18432xf32>, tensor<24576xf32>, tensor<3072xf32>, tensor<24576xf32>, tensor<8192xf32>, tensor<8192xf32>, tensor<192xf32>, tensor<256xf32>, tensor<256xf32>)
+  kernel.launch @inkling_gemv_attn_group_s18[%conv_on, %per_unit](%conv_on, %control, %zero, %stride, %zero, %xo_k, %xo_v, %w_q, %w_rel, %w_gate, %w_k, %w_v, %w_sink, %w_kc, %w_vc, %input, %o_q, %o_rel, %o_gate, %o_k, %o_v, %o_sink, %o_kc, %o_vc) : [index, index](index, tensor<16xi32>, offset, index, offset, offset, offset, tensor<7520256xi8>, tensor<940032xi8>, tensor<7520256xi8>, tensor<2506752xi8>, tensor<2506752xi8>, tensor<110592xi8>, tensor<147456xi8>, tensor<147456xi8>, tensor<18432xf32>, tensor<24576xf32>, tensor<3072xf32>, tensor<24576xf32>, tensor<8192xf32>, tensor<8192xf32>, tensor<192xf32>, tensor<256xf32>, tensor<256xf32>)
   check.return
 }
 
@@ -59,7 +59,7 @@ check.case public @bench_oproj_case {
   %x_stride = check.literal value(3072) : index
   %act = check.literal value(0) : index
   %cap = check.literal value(30.0) : f32
-  kernel.launch @inkling_gemv_q8_0[%rows, %k_size, %per_unit](%control, %zero, %k_size, %rows, %zero, %zero, %x_stride, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<3760128xi8>, tensor<24576xf32>, tensor<18432xf32>)
+  kernel.launch @inkling_gemv_q8_0_s18[%rows, %k_size, %per_unit](%control, %zero, %k_size, %rows, %zero, %zero, %x_stride, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<3760128xi8>, tensor<24576xf32>, tensor<18432xf32>)
   check.return
 }
 
@@ -80,7 +80,7 @@ check.case public @bench_head_case {
   %d_stride = check.literal value(200064) : index
   %act = check.literal value(2) : index
   %cap = check.literal value(30.0) : f32
-  kernel.launch @inkling_gemv_q8_0[%vocab, %k_size, %per_unit](%selection, %zero, %k_size, %vocab, %zero, %zero, %x_stride, %zero, %d_stride, %act, %cap, %weight, %input, %logits) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<492106752xi8>, tensor<18432xf32>, tensor<1600512xf32>)
+  kernel.launch @inkling_gemv_q8_0_s18[%vocab, %k_size, %per_unit](%selection, %zero, %k_size, %vocab, %zero, %zero, %x_stride, %zero, %d_stride, %act, %cap, %weight, %input, %logits) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<492106752xi8>, tensor<18432xf32>, tensor<1600512xf32>)
   check.return
 }
 

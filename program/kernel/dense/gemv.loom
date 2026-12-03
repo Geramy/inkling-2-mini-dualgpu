@@ -31,9 +31,10 @@ template.decl @inkling.dense.gemv.xs_wg_per_unit() -> (index)
 
 template.decl @inkling.dense.group.wg_per_unit() -> (index)
 
-func.decl pure @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: index, %per_unit: index) -> (index, index, index, index)
+func.decl pure @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: index, %per_unit: index, %slots: index) -> (index, index, index, index)
 
-func.decl @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index) -> (index)
+func.decl @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index, %slots: index) -> (index)
+
 
 config.decl @inkling.dense.gemv.cols : %value: index where [range(%value, 1, 8)]
 
@@ -41,7 +42,7 @@ config.decl @inkling.dense.gemv.xs_depth : %value: index where [range(%value, 1,
 
 
 // The workgroup index and the pass count are parameters: a grouped launch runs several weight tensors in one grid.
-func.def public inline @inkling_dense_gemv_xs_at(%wtype: index, %n_rows_in: index, %k_size_in: index, %control: buffer, %count_origin: offset, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer, %wg: index, %n_pass_in: index) {
+func.def public inline @inkling_dense_gemv_xs_at(%slots: index, %wtype: index, %n_rows_in: index, %k_size_in: index, %control: buffer, %count_origin: offset, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer, %wg: index, %n_pass_in: index) {
   %k_size = index.assume %k_size_in [range(%k_size_in, 256, 4096), multiple_of(%k_size_in, 256)] : index
   %n_rows = index.assume %n_rows_in [range(%n_rows_in, 1, 2147483647)] : index
   %n_tile = config.get @inkling.dense.gemv.cols : index
@@ -55,23 +56,25 @@ func.def public inline @inkling_dense_gemv_xs_at(%wtype: index, %n_rows_in: inde
   %c7 = index.constant 7 : index
   %c16 = index.constant 16 : index
   %c256 = index.constant 256 : index
-  %c4096 = index.constant 4096 : index
-  %stage_bytes = index.constant 16384 : offset
   %b0 = index.constant 0 : offset
+  %b4 = index.constant 4 : offset
   %zero = scalar.constant 0.0 : f32
   %true = scalar.constant true : i1
   %false = scalar.constant false : i1
   %depth = config.get @inkling.dense.gemv.xs_depth : index
+  %threads = index.mul %slots, %c16 : index
   %t0 = kernel.workitem.id<x> : index
-  %t = index.assume %t0 [range(%t0, 0, 255)] : index
+  %t = index.assume %t0 [range(%t0, 0, 511)] : index
   %slot = index.div %t, %c16 : index
   %part = index.rem %t, %c16 : index
   %weight_noalias, %input_noalias, %dst_noalias = buffer.assume.noalias %weight, %input, %dst : buffer, buffer, buffer
+  %stage_size = index.mul %slots, %c256 : index
+  %stage_bytes = index.scale %stage_size, %b4 : index, offset -> offset
   %stage = buffer.alloca<workgroup> align(16) %stage_bytes : buffer
-  %stage_view = buffer.view %stage[%b0] : buffer -> view<4096xf32>
+  %stage_view = buffer.view %stage[%b0] : buffer -> view<[%stage_size]xf32>
   %unit_bytes, %sb_bytes, %sb_units = template.apply<@inkling.dense.weight.superblock>(%wtype) : (index) -> (offset, offset, index)
   %per_unit = template.apply<@inkling.dense.gemv.xs_wg_per_unit>() : () -> (index)
-  %n_sb, %rows_par, %n_pass_plan, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass_plan, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   %n_pass = index.assume %n_pass_in [range(%n_pass_in, 1, 32)] : index
   %row_off = index.div %slot, %n_sb : index
   %sb = index.rem %slot, %n_sb : index
@@ -151,18 +154,18 @@ func.def public inline @inkling_dense_gemv_xs_at(%wtype: index, %n_rows_in: inde
     %v6 = scf.select %is6, %s6, %v5 : f32
     %v7 = scf.select %is7, %s7, %v6 : f32
     scf.if %writer {
-      %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %part, %slot) : (index, index, index) -> (index)
-      %i = index.assume %i_raw [range(%i_raw, 0, 4095)] : index
-      %i_in = index.cmp ult, %i, %c4096 : index
+      %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %part, %slot, %slots) : (index, index, index, index) -> (index)
+      %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
+      %i_in = index.cmp ult, %i, %stage_size : index
       scf.if %i_in {
-        view.store %v7, %stage_view[%i] : f32, view<4096xf32>
+        view.store %v7, %stage_view[%i] : f32, view<[%stage_size]xf32>
       }
     }
   }
   kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
   %n_out = index.mul %wg_rows, %n_tile : index
-  scf.for %o_raw = [%t to %n_out step %c256] {
-    %o = index.assume %o_raw [range(%o_raw, 0, 4095)] : index
+  scf.for %o_raw = [%t to %n_out step %threads] {
+    %o = index.assume %o_raw [range(%o_raw, 0, 8191)] : index
     %row_local = index.div %o, %n_tile : index
     %col = index.rem %o, %n_tile : index
     %p = index.div %row_local, %rows_par : index
@@ -175,11 +178,11 @@ func.def public inline @inkling_dense_gemv_xs_at(%wtype: index, %n_rows_in: inde
       %ro_slots = index.mul %ro, %n_sb : index
       %sum = scf.for %j = [%c0 to %n_sb step %c1](%acc = %zero : f32) -> (f32) {
         %slot_j = index.add %ro_slots, %j : index
-        %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %col, %slot_j) : (index, index, index) -> (index)
-        %i = index.assume %i_raw [range(%i_raw, 0, 4095)] : index
-        %i_in = index.cmp ult, %i, %c4096 : index
+        %i_raw = func.call @inkling_dense_mv_xs_stage_index(%p, %col, %slot_j, %slots) : (index, index, index, index) -> (index)
+        %i = index.assume %i_raw [range(%i_raw, 0, 8191)] : index
+        %i_in = index.cmp ult, %i, %stage_size : index
         %next = scf.if %i_in -> (f32) {
-          %part_sum = view.load %stage_view[%i] : view<4096xf32> -> f32
+          %part_sum = view.load %stage_view[%i] : view<[%stage_size]xf32> -> f32
           %a = scalar.addf %acc, %part_sum : f32
           scf.yield %a : f32
         } else {
@@ -196,13 +199,13 @@ func.def public inline @inkling_dense_gemv_xs_at(%wtype: index, %n_rows_in: inde
 }
 
 
-func.def public inline @inkling_dense_gemv_xs(%wtype: index, %n_rows_in: index, %k_size_in: index, %control: buffer, %count_origin: offset, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer) {
+func.def public inline @inkling_dense_gemv_xs(%slots: index, %wtype: index, %n_rows_in: index, %k_size_in: index, %control: buffer, %count_origin: offset, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer) {
   %n_rows = index.assume %n_rows_in [range(%n_rows_in, 1, 2147483647)] : index
   %k_size = index.assume %k_size_in [range(%k_size_in, 256, 4096), multiple_of(%k_size_in, 256)] : index
   %per_unit = template.apply<@inkling.dense.gemv.xs_wg_per_unit>() : () -> (index)
-  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   %wg = kernel.workgroup.id<x> : index
-  func.call @inkling_dense_gemv_xs_at(%wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %dst, %wg, %n_pass) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
+  func.call @inkling_dense_gemv_xs_at(%slots, %wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %dst, %wg, %n_pass) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
   func.return
 }
 
@@ -211,11 +214,11 @@ func.def public inline @inkling_dense_gemv_xs(%wtype: index, %n_rows_in: index, 
 // Workgroup boundaries of the eight fused output groups, sized for the heads
 // this card owns. The head counts are supplied rather than read here so the
 // function stays pure for both its call sites.
-func.def public pure inline @inkling_dense_group_plan(%conv_on: index, %per_unit: index, %q_heads: index, %kv_heads: index) -> (index, index, index, index, index, index, index, index, index) {
+func.def public pure inline @inkling_dense_group_plan(%conv_on: index, %per_unit: index, %slots: index, %q_heads: index, %kv_heads: index) -> (index, index, index, index, index, index, index, index, index) {
   %c1 = index.constant 1 : index
   %k = index.constant 2304 : index
   %total = index.constant 8576 : index
-  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%total, %k, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%total, %k, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   %seg = index.mul %n_pass, %rows_par : index
   %segm1 = index.sub %seg, %c1 : index
   %c4, %c16, %c128, %r3072, %r384, %r1024, %r24, %r32 = func.call pure @inkling_gemv_head_extents(%q_heads, %kv_heads, %c1) : (index, index, index) -> (index, index, index, index, index, index, index, index)
@@ -240,14 +243,7 @@ func.def public pure inline @inkling_dense_group_plan(%conv_on: index, %per_unit
   func.return %n_pass, %w3072, %b1, %b2, %b3, %b4, %b5, %b6, %b7 : index, index, index, index, index, index, index, index, index
 }
 
-kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
-  %c1 = index.constant 1 : index
-  %threads = index.constant 256 : index
-  %q_heads = config.get @inkling.heads_count : index
-  %kv_heads = config.get @inkling.kv_heads_count : index
-  %n_pass, %b0, %b1, %b2, %b3, %b4, %b5, %b6, %b7 = func.call pure @inkling_dense_group_plan(%conv_on, %per_unit, %q_heads, %kv_heads) : (index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
-  kernel.launch.config workgroups(%b7, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer) {
+func.def public inline @inkling_dense_gemv_attn_group_at(%slots: index, %conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer) {
   %c0 = index.constant 0 : index
   %k = index.constant 2304 : index
   // This card's heads. At one shard the first index is zero and the counts are
@@ -291,7 +287,7 @@ kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
   %bf = index.constant 3 : index
   %wg = kernel.workgroup.id<x> : index
   %per_unit = template.apply<@inkling.dense.group.wg_per_unit>() : () -> (index)
-  %n_pass, %n_q, %b1, %b2, %b3, %b4, %b5, %b6, %b7 = func.call pure @inkling_dense_group_plan(%conv_on, %per_unit, %q_heads, %kv_heads) : (index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
+  %n_pass, %n_q, %b1, %b2, %b3, %b4, %b5, %b6, %b7 = func.call pure @inkling_dense_group_plan(%conv_on, %per_unit, %slots, %q_heads, %kv_heads) : (index, index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
   %is_q8 = index.cmp ult, %wg, %b4 : index
   scf.if %is_q8 {
     %lt1 = index.cmp ult, %wg, %n_q : index
@@ -327,7 +323,7 @@ kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
     %first = scf.select %lt1, %f3072, %ft2 : index
     %w_base = index.scale %first, %row_q8 : index, offset -> offset
     %d_base = index.scale %first, %lane_bytes : index, offset -> offset
-    func.call @inkling_dense_gemv_xs_at(%q8, %n_rows, %k, %control, %count_origin, %w_base, %xo, %x_stride, %d_base, %d_stride, %act, %cap, %weight, %input, %dst, %wg_local, %n_pass) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
+    func.call @inkling_dense_gemv_xs_at(%slots, %q8, %n_rows, %k, %control, %count_origin, %w_base, %xo, %x_stride, %d_base, %d_stride, %act, %cap, %weight, %input, %dst, %wg_local, %n_pass) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
   } else {
     %lt5 = index.cmp ult, %wg, %b5 : index
     %lt6 = index.cmp ult, %wg, %b6 : index
@@ -345,41 +341,89 @@ kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
     %first = scf.select %lt5, %f24, %f32 : index
     %w_base = index.scale %first, %row_bf : index, offset -> offset
     %d_base = index.scale %first, %lane_bytes : index, offset -> offset
-    func.call @inkling_dense_gemv_xs_at(%bf, %n_rows, %k, %control, %count_origin, %w_base, %xo, %x_stride, %d_base, %d_stride, %act, %cap, %weight, %input, %dst, %wg_local, %n_pass) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
+    func.call @inkling_dense_gemv_xs_at(%slots, %bf, %n_rows, %k, %control, %count_origin, %w_base, %xo, %x_stride, %d_base, %d_stride, %act, %cap, %weight, %input, %dst, %wg_local, %n_pass) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer, index, index)
   }
+  func.return
+}
+
+kernel.def @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) {
+  %c1 = index.constant 1 : index
+  %slots = index.constant 16 : index
+  %threads = index.constant 256 : index
+  %q_heads = config.get @inkling.heads_count : index
+  %kv_heads = config.get @inkling.kv_heads_count : index
+  %n_pass, %b0, %b1, %b2, %b3, %b4, %b5, %b6, %b7 = func.call pure @inkling_dense_group_plan(%conv_on, %per_unit, %slots, %q_heads, %kv_heads) : (index, index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
+  kernel.launch.config workgroups(%b7, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer) {
+  %slots = index.constant 16 : index
+  func.call @inkling_dense_gemv_attn_group_at(%slots, %conv_on, %control, %count_origin, %x_stride, %xo_a, %xo_k, %xo_v, %w_q, %w_rel, %w_gate, %w_k, %w_v, %w_sink, %w_kc, %w_vc, %input, %o_q, %o_rel, %o_gate, %o_k, %o_v, %o_sink, %o_kc, %o_vc) : (index, index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+// 18 slots: two 2304-wide or three 1536-wide Q8_0 rows per pass, so no slot is idle.
+kernel.def @inkling_gemv_attn_group_s18(%conv_on: index, %per_unit: index) {
+  %c1 = index.constant 1 : index
+  %slots = index.constant 18 : index
+  %threads = index.constant 288 : index
+  %q_heads = config.get @inkling.heads_count : index
+  %kv_heads = config.get @inkling.kv_heads_count : index
+  %n_pass, %b0, %b1, %b2, %b3, %b4, %b5, %b6, %b7 = func.call pure @inkling_dense_group_plan(%conv_on, %per_unit, %slots, %q_heads, %kv_heads) : (index, index, index, index, index) -> (index, index, index, index, index, index, index, index, index)
+  kernel.launch.config workgroups(%b7, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer) {
+  %slots = index.constant 18 : index
+  func.call @inkling_dense_gemv_attn_group_at(%slots, %conv_on, %control, %count_origin, %x_stride, %xo_a, %xo_k, %xo_v, %w_q, %w_rel, %w_gate, %w_k, %w_v, %w_sink, %w_kc, %w_vc, %input, %o_q, %o_rel, %o_gate, %o_k, %o_v, %o_sink, %o_kc, %o_vc) : (index, index, buffer, offset, index, offset, offset, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.return
 }
 
 kernel.def @inkling_gemv_q8_0(%n_rows: index, %k_size: index, %per_unit: index) {
   %c1 = index.constant 1 : index
+  %slots = index.constant 16 : index
   %threads = index.constant 256 : index
-  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   kernel.launch.config workgroups(%n_wg, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer) {
+  %slots = index.constant 16 : index
   %wtype = index.constant 4 : index
-  func.call @inkling_dense_gemv_xs(%wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  func.call @inkling_dense_gemv_xs(%slots, %wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def @inkling_gemv_q8_0_s18(%n_rows: index, %k_size: index, %per_unit: index) {
+  %c1 = index.constant 1 : index
+  %slots = index.constant 18 : index
+  %threads = index.constant 288 : index
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
+  kernel.launch.config workgroups(%n_wg, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer) {
+  %slots = index.constant 18 : index
+  %wtype = index.constant 4 : index
+  func.call @inkling_dense_gemv_xs(%slots, %wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
   kernel.return
 }
 
 kernel.def @inkling_gemv_bf16(%n_rows: index, %k_size: index, %per_unit: index) {
   %c1 = index.constant 1 : index
+  %slots = index.constant 16 : index
   %threads = index.constant 256 : index
-  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   kernel.launch.config workgroups(%n_wg, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer) {
+  %slots = index.constant 16 : index
   %wtype = index.constant 3 : index
-  func.call @inkling_dense_gemv_xs(%wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  func.call @inkling_dense_gemv_xs(%slots, %wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
   kernel.return
 }
 
 kernel.def @inkling_gemv_f32(%n_rows: index, %k_size: index, %per_unit: index) {
   %c1 = index.constant 1 : index
+  %slots = index.constant 16 : index
   %threads = index.constant 256 : index
-  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit) : (index, index, index) -> (index, index, index, index)
+  %n_sb, %rows_par, %n_pass, %n_wg = func.call pure @inkling_dense_mv_xs_plan(%n_rows, %k_size, %per_unit, %slots) : (index, index, index, index) -> (index, index, index, index)
   kernel.launch.config workgroups(%n_wg, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer) {
+  %slots = index.constant 16 : index
   %wtype = index.constant 0 : index
-  func.call @inkling_dense_gemv_xs(%wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
+  func.call @inkling_dense_gemv_xs(%slots, %wtype, %n_rows, %k_size, %control, %count_origin, %w_origin, %x_origin, %x_stride, %d_origin, %d_stride, %act, %cap, %weight, %input, %output) : (index, index, index, index, buffer, offset, offset, offset, index, offset, index, index, f32, buffer, buffer, buffer)
   kernel.return
 }
 

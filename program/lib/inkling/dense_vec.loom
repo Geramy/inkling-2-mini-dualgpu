@@ -44,6 +44,8 @@ target.decl @inkling_dense_gfx11
 
 target.decl @inkling_dense_gfx12
 
+target.decl @inkling_dense_gfx1100
+
 template.decl @inkling.dense.gemv.xs_wg_per_unit() -> (index)
 
 template.def<@inkling.dense.gemv.xs_wg_per_unit> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_xs_wg_per_unit_gfx11() -> (index) {
@@ -69,10 +71,28 @@ template.def<@inkling.dense.group.wg_per_unit> device target(@inkling_dense_gfx1
   template.return %value : index
 }
 
+// 16-lane slots per GEMV workgroup: 16 or 18, the two kernel shapes of kernel/dense/gemv.loom. A slot reduces one superblock of one row, so a multiple of the superblock count leaves no slot idle.
+template.decl @inkling.tune.dense.gemv.slots() -> (index)
+
+template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx11) priority(20) @inkling_dense_gemv_slots_gfx11() -> (index) {
+  %value = index.constant 16 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx12) priority(20) @inkling_dense_gemv_slots_gfx12() -> (index) {
+  %value = index.constant 16 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.dense.gemv.slots> device target(@inkling_dense_gfx1100) priority(30) @inkling_dense_gemv_slots_gfx1100() -> (index) {
+  %value = index.constant 18 : index
+  template.return %value : index
+}
+
 config.decl @inkling.dense.gemv.xs_depth : %value: index where [range(%value, 1, 4)]
 
 // The workgroup target is a multiple of the execution unit (CU) count. Fewer workgroups give a long tail.
-func.def public pure inline @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: index, %per_unit: index) -> (index, index, index, index) {
+func.def public pure inline @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: index, %per_unit: index, %slots: index) -> (index, index, index, index) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c16 = index.constant 16 : index
@@ -86,8 +106,8 @@ func.def public pure inline @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: i
   %no_sb = index.cmp eq, %n_sb1, %c0 : index
   %n_sb2 = scf.select %no_sb, %c1, %n_sb1 : index
   %n_sb = index.assume %n_sb2 [range(%n_sb2, 1, 16)] : index
-  %rows_par0 = index.div %c16, %n_sb : index
-  %rows_par = index.assume %rows_par0 [range(%rows_par0, 1, 16)] : index
+  %rows_par0 = index.div %slots, %n_sb : index
+  %rows_par = index.assume %rows_par0 [range(%rows_par0, 1, 32)] : index
   %rows_par_m1 = index.sub %rows_par, %c1 : index
   %rows_round = index.add %n_rows, %rows_par_m1 : index
   %total_pass = index.div %rows_round, %rows_par : index
@@ -108,22 +128,22 @@ func.def public pure inline @inkling_dense_mv_xs_plan(%n_rows: index, %k_size: i
   func.return %n_sb, %rows_par, %n_pass, %n_wg : index, index, index, index
 }
 
-// Callers keep p < 32, col < 8 and slot < 16. Thus the index is below 4096.
-func.def public inline @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index) -> (index) {
+// Callers keep p < 32, col < 8 and slot < slots <= 32. Thus the index is below 256 * slots.
+func.def public inline @inkling_dense_mv_xs_stage_index(%p: index, %col: index, %slot: index, %slots: index) -> (index) {
+  %c1 = index.constant 1 : index
   %c7 = index.constant 7 : index
   %c8 = index.constant 8 : index
-  %c15 = index.constant 15 : index
-  %c16 = index.constant 16 : index
   %c31 = index.constant 31 : index
+  %slot_last = index.sub %slots, %c1 : index
   %p_min = index.min %p, %c31 : index
   %col_min = index.min %col, %c7 : index
-  %slot_min = index.min %slot, %c15 : index
+  %slot_min = index.min %slot, %slot_last : index
   %p_in = index.assume %p_min [range(%p_min, 0, 31)] : index
   %col_in = index.assume %col_min [range(%col_min, 0, 7)] : index
-  %slot_in = index.assume %slot_min [range(%slot_min, 0, 15)] : index
+  %slot_in = index.assume %slot_min [range(%slot_min, 0, 31)] : index
   %p_cols = index.mul %p_in, %c8 : index
   %p_col = index.add %p_cols, %col_in : index
-  %p_slots = index.mul %p_col, %c16 : index
+  %p_slots = index.mul %p_col, %slots : index
   %index = index.add %p_slots, %slot_in : index
   func.return %index : index
 }
