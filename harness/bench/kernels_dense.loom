@@ -1,0 +1,146 @@
+// Dense kernels of the program at their per-card tensor-parallel shapes, 2 shards, shard 0. per_unit is the gfx11 workgroup target of kernel/dense/gemv.loom and lib/inkling/dense_vec.loom.
+
+kernel.decl @inkling_gemv_attn_group(%conv_on: index, %per_unit: index) launch(%conv_on: index, %control: buffer, %count_origin: offset, %x_stride: index, %xo_a: offset, %xo_k: offset, %xo_v: offset, %w_q: buffer, %w_rel: buffer, %w_gate: buffer, %w_k: buffer, %w_v: buffer, %w_sink: buffer, %w_kc: buffer, %w_vc: buffer, %input: buffer, %o_q: buffer, %o_rel: buffer, %o_gate: buffer, %o_k: buffer, %o_v: buffer, %o_sink: buffer, %o_kc: buffer, %o_vc: buffer)
+
+kernel.decl @inkling_gemv_q8_0(%n_rows: index, %k_size: index, %per_unit: index) launch(%control: buffer, %count_origin: offset, %k_size: index, %n_rows: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %output: buffer)
+
+kernel.decl @inkling_gemm_q8_0(%n_rows: index, %cols_cap: index) launch(%control: buffer, %count_origin: offset, %k_size_in: index, %n_rows_in: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer)
+
+kernel.decl @inkling_gemm_wmma_bf16(%n_rows: index, %cols_cap: index) launch(%control: buffer, %count_origin: offset, %k_size_in: index, %n_rows_in: index, %w_origin: offset, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %act: index, %cap: f32, %weight: buffer, %input: buffer, %dst: buffer)
+
+kernel.decl @inkling_rms_norm(%rows: index) launch(%control: buffer, %count_origin: offset, %width: index, %x_origin: offset, %x_stride: index, %d_origin: offset, %d_stride: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+
+// Decode, local attention visit: q 1536, rel 192, gate 1536, k 512 and v 512 Q8_0 rows plus 12 BF16 sink rows, over 8 live columns.
+check.case public @bench_qkv_group_case {
+  %conv_on = check.param.choice values([0, 1]) name("conv_on") : index
+  %per_unit = check.param.choice values([4]) name("per_unit") : index
+  %seed = check.param.seed base(9100) count(1) : i64
+  %control = check.generate.fill value(8) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<18432xf32>
+  %w_q = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<7520256xi8>
+  %w_rel = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<940032xi8>
+  %w_gate = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<7520256xi8>
+  %w_k = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<2506752xi8>
+  %w_v = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<2506752xi8>
+  %w_sink = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<110592xi8>
+  %w_kc = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<147456xi8>
+  %w_vc = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<147456xi8>
+  %o_q = check.generate.fill value(0.0) : tensor<24576xf32>
+  %o_rel = check.generate.fill value(0.0) : tensor<3072xf32>
+  %o_gate = check.generate.fill value(0.0) : tensor<24576xf32>
+  %o_k = check.generate.fill value(0.0) : tensor<8192xf32>
+  %o_v = check.generate.fill value(0.0) : tensor<8192xf32>
+  %o_sink = check.generate.fill value(0.0) : tensor<192xf32>
+  %o_kc = check.generate.fill value(0.0) : tensor<256xf32>
+  %o_vc = check.generate.fill value(0.0) : tensor<256xf32>
+  %zero = check.literal value(0) : offset
+  %stride = check.literal value(2304) : index
+  %xo_k = check.literal value(0) : offset
+  %xo_v = check.literal value(0) : offset
+  kernel.launch @inkling_gemv_attn_group[%conv_on, %per_unit](%conv_on, %control, %zero, %stride, %zero, %xo_k, %xo_v, %w_q, %w_rel, %w_gate, %w_k, %w_v, %w_sink, %w_kc, %w_vc, %input, %o_q, %o_rel, %o_gate, %o_k, %o_v, %o_sink, %o_kc, %o_vc) : [index, index](index, tensor<16xi32>, offset, index, offset, offset, offset, tensor<7520256xi8>, tensor<940032xi8>, tensor<7520256xi8>, tensor<2506752xi8>, tensor<2506752xi8>, tensor<110592xi8>, tensor<147456xi8>, tensor<147456xi8>, tensor<18432xf32>, tensor<24576xf32>, tensor<3072xf32>, tensor<24576xf32>, tensor<8192xf32>, tensor<8192xf32>, tensor<192xf32>, tensor<256xf32>, tensor<256xf32>)
+  check.return
+}
+
+check.benchmark<@bench_qkv_group_case> @qkv_group_local {conv_on = 0}
+
+check.benchmark<@bench_qkv_group_case> @qkv_group_global {conv_on = 1}
+
+// Decode, attention output projection: 2304 rows over this card's 1536 columns, 8 live columns.
+check.case public @bench_oproj_case {
+  %per_unit = check.param.choice values([4]) name("per_unit") : index
+  %seed = check.param.seed base(9110) count(1) : i64
+  %control = check.generate.fill value(8) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<24576xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<3760128xi8>
+  %output = check.generate.fill value(0.0) : tensor<18432xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(2304) : index
+  %k_size = check.literal value(1536) : index
+  %x_stride = check.literal value(3072) : index
+  %act = check.literal value(0) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemv_q8_0[%rows, %k_size, %per_unit](%control, %zero, %k_size, %rows, %zero, %zero, %x_stride, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<3760128xi8>, tensor<24576xf32>, tensor<18432xf32>)
+  check.return
+}
+
+check.benchmark<@bench_oproj_case> @oproj_decode
+
+// Decode, output head: Q8_0 rows over 2304 columns, 8 live columns. 200058 rows is the head held whole on each card, 100029 a head split across the two.
+check.case public @bench_head_case {
+  %vocab = check.param.choice values([200058, 100029]) name("vocab") : index
+  %per_unit = check.param.choice values([4]) name("per_unit") : index
+  %seed = check.param.seed base(9120) count(1) : i64
+  %selection = check.generate.fill value(8) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<18432xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<492106752xi8>
+  %logits = check.generate.fill value(0.0) : tensor<1600512xf32>
+  %zero = check.literal value(0) : offset
+  %k_size = check.literal value(2304) : index
+  %x_stride = check.literal value(2304) : index
+  %d_stride = check.literal value(200064) : index
+  %act = check.literal value(2) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemv_q8_0[%vocab, %k_size, %per_unit](%selection, %zero, %k_size, %vocab, %zero, %zero, %x_stride, %zero, %d_stride, %act, %cap, %weight, %input, %logits) : [index, index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<492106752xi8>, tensor<18432xf32>, tensor<1600512xf32>)
+  check.return
+}
+
+check.benchmark<@bench_head_case> @head_decode_whole {vocab = 200058}
+
+check.benchmark<@bench_head_case> @head_decode_split {vocab = 100029}
+
+// Decode, normalisation of 8 rows of 2304.
+check.case public @bench_rms_norm_case {
+  %seed = check.param.seed base(9130) count(1) : i64
+  %control = check.generate.fill value(8) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<18432xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(0.5 to 1.5) : tensor<2304xf32>
+  %output = check.generate.fill value(0.0) : tensor<18432xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(8) : index
+  %width = check.literal value(2304) : index
+  %epsilon = check.literal value(9.9999999999999995e-07) : f32
+  kernel.launch @inkling_rms_norm[%rows](%control, %zero, %width, %zero, %width, %zero, %width, %epsilon, %input, %weight, %output) : [index](tensor<16xi32>, offset, index, offset, index, offset, index, f32, tensor<18432xf32>, tensor<2304xf32>, tensor<18432xf32>)
+  check.return
+}
+
+check.benchmark<@bench_rms_norm_case> @rms_norm_decode
+
+// Prefill pass of 2048 tokens, query projection: 1536 Q8_0 rows over 2304 columns.
+check.case public @bench_gemm_q_case {
+  %seed = check.param.seed base(9140) count(1) : i64
+  %control = check.generate.fill value(2048) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<4718592xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<7520256xi8>
+  %output = check.generate.fill value(0.0) : tensor<6291456xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(1536) : index
+  %cols = check.literal value(2048) : index
+  %k_size = check.literal value(2304) : index
+  %d_stride = check.literal value(3072) : index
+  %act = check.literal value(0) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemm_q8_0[%rows, %cols](%control, %zero, %k_size, %rows, %zero, %zero, %k_size, %zero, %d_stride, %act, %cap, %weight, %input, %output) : [index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<7520256xi8>, tensor<4718592xf32>, tensor<6291456xf32>)
+  check.return
+}
+
+check.benchmark<@bench_gemm_q_case> @gemm_q_prefill
+
+// Prefill pass of 2048 tokens, attention output projection: 2304 Q8_0 rows over this card's 1536 columns.
+check.case public @bench_gemm_oproj_case {
+  %seed = check.param.seed base(9150) count(1) : i64
+  %control = check.generate.fill value(2048) : tensor<16xi32>
+  %input = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<6291456xf32>
+  %weight = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<3760128xi8>
+  %output = check.generate.fill value(0.0) : tensor<4718592xf32>
+  %zero = check.literal value(0) : offset
+  %rows = check.literal value(2304) : index
+  %cols = check.literal value(2048) : index
+  %k_size = check.literal value(1536) : index
+  %x_stride = check.literal value(3072) : index
+  %act = check.literal value(0) : index
+  %cap = check.literal value(30.0) : f32
+  kernel.launch @inkling_gemm_q8_0[%rows, %cols](%control, %zero, %k_size, %rows, %zero, %zero, %x_stride, %zero, %rows, %act, %cap, %weight, %input, %output) : [index, index](tensor<16xi32>, offset, index, index, offset, offset, index, offset, index, index, f32, tensor<3760128xi8>, tensor<6291456xf32>, tensor<4718592xf32>)
+  check.return
+}
+
+check.benchmark<@bench_gemm_oproj_case> @gemm_oproj_prefill

@@ -1,0 +1,29 @@
+{
+  "inkling": {
+    "shards": 2,
+    "shard": 0,
+    "tokens": 8,
+    "spans": 8,
+    "heads_first": 0,
+    "heads_count": 12,
+    "kv_heads_first": 0,
+    "kv_heads_count": 4,
+    "expert_block_first": 0,
+    "expert_block_count": 9,
+    "gu_expert_rows": 1152,
+    "gu_channel_first": 0,
+    "dn_row_units": 36,
+    "dn_unit_first": 0,
+    "dense": {
+      "gemv": {
+        "cols": 8,
+        "xs_depth": 2
+      }
+    },
+    "mix": {
+      "ctrl_chunk": 256,
+      "ctrl_tokens": 1,
+      "ctrl_bf16": 0
+    }
+  }
+}
