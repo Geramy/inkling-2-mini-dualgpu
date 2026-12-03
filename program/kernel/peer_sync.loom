@@ -1001,3 +1001,21 @@ command.def public target(@inkling_execution) @inkling_peer_head_race(%rows: ind
   kernel.launch @inkling_peer_race_combine[%rows](%scratch, %epoch, %peer_in, %peer_out, %flags) : [index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
+
+// The second reduce point, whose partial @inkling_experts_combine has pushed.
+command.def public target(@inkling_execution) @inkling_peer_reduce_pushed(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
+  %cap = config.get @inkling.tokens : index
+  %hidden = config.get @inkling.hidden : index
+  %c8i = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %vectors = index.div %hidden, %c8i : index
+  %bands = index.div %vectors, %threads : index
+  %publish_exchange = index.constant 4 : index
+  %packet = config.get @inkling.packet_capacity : index
+  %lane_bytes = index.constant 9216 : offset
+  %half_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
+  %base = index.scale %half, %half_bytes : index, offset -> offset
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans, %peer_in, %base) : [index](index, buffer, buffer, buffer, offset)
+  kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_out, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
+  command.return
+}

@@ -26,7 +26,7 @@ command.decl @inkling_hook_norm_ffn(%layer: index, %visit: index, %pass: index) 
 
 command.decl @inkling_hook_router(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer)
 
-command.decl @inkling_hook_experts(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer)
+command.decl @inkling_hook_experts(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer, %peer_in: buffer)
 
 command.decl @inkling_hook_post_ffn(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer)
 
@@ -41,6 +41,8 @@ config.decl @inkling.capture_id : %value: index where [range(%value, 0, 1024)]
 // One cross-card reduce: publish this card's partial, wait for the peers,
 // accumulate theirs. Defined in program/kernel/peer_sync.loom.
 command.decl @inkling_peer_reduce(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer)
+
+command.decl @inkling_peer_reduce_pushed(%half: index) launch(%partial: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer)
 
 config.decl @inkling.capture_visit : %value: index where [range(%value, 0, 47)]
 
@@ -215,12 +217,12 @@ command.def public @inkling_visit(%layer: index, %visit: index, %pass: index) la
     }
     %go13 = index.cmp ugt, %stop, %k13 : index
     scf.if %go13 {
-    command.launch @inkling_hook_experts[%layer, %visit, %pass](%parameters, %span_table, %token_map, %metadata, %origins, %arena, %cur, %blocks, %bank, %x, %xn, %small, %q, %k, %v, %r, %gate, %ab, %ob, %y) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    command.launch @inkling_hook_experts[%layer, %visit, %pass](%parameters, %span_table, %token_map, %metadata, %origins, %arena, %cur, %blocks, %bank, %x, %xn, %small, %q, %k, %v, %r, %gate, %ab, %ob, %y, %peer_in) : [index, index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
     // The expert down projection contracted only this card's blocks of the
     // 1152 expert channels, so %y is likewise a full-width partial sum. This is
     // the reduce point the single-row combine was un-fused to create.
     scf.if %sharded {
-    command.launch @inkling_peer_reduce[%k1](%y, %peer_out, %peer_in, %flags, %span_table) : [index](buffer, buffer, buffer, buffer, buffer)
+    command.launch @inkling_peer_reduce_pushed[%k1](%y, %peer_out, %peer_in, %flags, %span_table) : [index](buffer, buffer, buffer, buffer, buffer)
     }
     command.launch @inkling_capture_point[%k18, %visit, %k2304, %k28824, %k0](%metadata, %y, %residual) : [index, index, index, index, index](buffer, buffer, buffer)
     }

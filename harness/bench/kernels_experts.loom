@@ -10,7 +10,7 @@ kernel.decl @inkling_experts_gate_up_wmma(%n: index) launch(%n: index, %wtype: i
 
 kernel.decl @inkling_experts_down_wmma(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
 
-kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer)
+kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer, %pushed: buffer, %pushed_row: index)
 
 kernel.decl @inkling_router_logits(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
 
@@ -38,10 +38,12 @@ check.case public @bench_experts_decode_nvfp4_case {
   %dout = check.generate.fill value(0.0) : tensor<[%dout_elems]xf32>
   %wts = check.generate.fill value(0.125) : tensor<[%routes]xf32>
   %y = check.generate.fill value(0.0) : tensor<[%x_elems]xf32>
+  %pushed = check.generate.fill value(0.0) : tensor<[%x_elems]xbf16>
+  %push_row = check.literal value(0) : index
   kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<[%routes]xi32>, tensor<[%task_words]xi32>)
   kernel.launch @inkling_experts_gate_up[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<[%x_elems]xf16>, tensor<[%task_words]xi32>, tensor<191102976xi8>, tensor<128xf32>, tensor<[%act_elems]xf16>)
   kernel.launch @inkling_experts_down[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<[%act_elems]xf16>, tensor<[%task_words]xi32>, tensor<95551488xi8>, tensor<128xf32>, tensor<[%dout_elems]xf32>)
-  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>)
+  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y, %pushed, %push_row) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>, tensor<[%x_elems]xbf16>, index)
   check.return
 }
 
@@ -75,10 +77,12 @@ check.case public @bench_experts_decode_q8_case {
   %dout = check.generate.fill value(0.0) : tensor<[%dout_elems]xf32>
   %wts = check.generate.fill value(0.125) : tensor<[%routes]xf32>
   %y = check.generate.fill value(0.0) : tensor<[%x_elems]xf32>
+  %pushed = check.generate.fill value(0.0) : tensor<[%x_elems]xbf16>
+  %push_row = check.literal value(0) : index
   kernel.launch @inkling_experts_routes(%n, %tile, %ids, %tasks) : (index, index, tensor<[%routes]xi32>, tensor<[%task_words]xi32>)
   kernel.launch @inkling_experts_gate_up[%n](%n, %wtype, %x, %tasks, %w_gate_up, %scale_gate_up, %act) : [index](index, index, tensor<[%x_elems]xf16>, tensor<[%task_words]xi32>, tensor<360972288xi8>, tensor<128xf32>, tensor<[%act_elems]xf16>)
   kernel.launch @inkling_experts_down[%n](%n, %wtype, %act, %tasks, %w_down, %scale_down, %dout) : [index](index, index, tensor<[%act_elems]xf16>, tensor<[%task_words]xi32>, tensor<180486144xi8>, tensor<128xf32>, tensor<[%dout_elems]xf32>)
-  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>)
+  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %y, %pushed, %push_row) : [index](index, tensor<[%dout_elems]xf32>, tensor<[%routes]xf32>, tensor<[%x_elems]xf32>, tensor<[%x_elems]xbf16>, index)
   check.return
 }
 

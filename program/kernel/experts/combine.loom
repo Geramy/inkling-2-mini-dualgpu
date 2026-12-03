@@ -1,37 +1,60 @@
-// y[t][c] = sum over the 8 slots of wts[t][s] * dout[t * 8 + s][c]. Workgroup (c / 256, t), 256 workitems.
+// y[t][c] = sum over the 8 slots of wts[t][s] * dout[t * 8 + s][c]. Workgroup (c / 2048, t), 256 workitems of eight columns each.
+// At more than one shard this is the second reduce point's publish: the sums go
+// to the peer narrowed to bf16, and @inkling_peer_reduce_pushed does not copy.
+
+config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
 
 kernel.def export("inkling_experts_combine") @inkling_experts_combine(%n: index) {
   %c1 = index.constant 1 : index
-  %c9 = index.constant 9 : index
+  %c2 = index.constant 2 : index
   %c256 = index.constant 256 : index
-  kernel.launch.config workgroups(%c9, %n, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer) {
+  kernel.launch.config workgroups(%c2, %n, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer, %pushed: buffer, %pushed_row: index) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c8 = index.constant 8 : index
   %c256 = index.constant 256 : index
+  %c288 = index.constant 288 : index
   %c2304 = index.constant 2304 : index
   %origin = index.constant 0 : offset
+  %o2 = index.constant 2 : offset
+  %o4608 = index.constant 4608 : offset
   %gx = kernel.workgroup.id<x> : index
   %token_raw = kernel.workgroup.id<y> : index
   %tid = kernel.workitem.id<x> : index
   %token = index.assume %token_raw [ge(%token_raw, 0), lt(%token_raw, %n)] : index
-  %col_raw = index.madd %gx, %c256, %tid : index
-  %col = index.assume %col_raw [ge(%col_raw, 0), lt(%col_raw, 2304)] : index
-  %routes = index.mul %n, %c8 : index
-  %dv = buffer.view %dout[%origin] : buffer -> view<[%routes]x[%c2304]xf32>
-  %wv = buffer.view %wts[%origin] : buffer -> view<[%routes]xf32>
-  %yv = buffer.view %y[%origin] : buffer -> view<[%n]x[%c2304]xf32>
-  %zero = scalar.constant 0.0 : f32
-  %base = index.mul %token, %c8 : index
-  %sum = scf.for %s = [%c0 to %c8 step %c1](%acc = %zero : f32) -> (f32) unroll schedule(linear) {
-    %route_raw = index.add %base, %s : index
-    %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
-    %w = view.load %wv[%route] : view<[%routes]xf32> -> f32
-    %d = view.load %dv[%route, %col] : view<[%routes]x[%c2304]xf32> -> f32
-    %next = scalar.fmaf %w, %d, %acc : f32
-    scf.yield %next : f32
+  %group = index.madd %gx, %c256, %tid : index
+  %inside = index.cmp ult, %group, %c288 : index
+  scf.if %inside {
+    %col_raw = index.mul %group, %c8 : index
+    %col = index.assume %col_raw [ge(%col_raw, 0), le(%col_raw, 2296)] : index
+    %routes = index.mul %n, %c8 : index
+    %dv = buffer.view %dout[%origin] : buffer -> view<[%routes]x[%c2304]xf32>
+    %wv = buffer.view %wts[%origin] : buffer -> view<[%routes]xf32>
+    %yv = buffer.view %y[%origin] : buffer -> view<[%n]x[%c2304]xf32>
+    %zero8 = vector.splatf 0.0 : vector<8xf32>
+    %base = index.mul %token, %c8 : index
+    %sum = scf.for %s = [%c0 to %c8 step %c1](%acc = %zero8 : vector<8xf32>) -> (vector<8xf32>) unroll schedule(linear) {
+      %route_raw = index.add %base, %s : index
+      %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+      %w = view.load %wv[%route] : view<[%routes]xf32> -> f32
+      %wsplat = vector.splat %w : vector<8xf32>
+      %d = vector.load %dv[%route, %col] : view<[%routes]x[%c2304]xf32> -> vector<8xf32>
+      %next = vector.fmaf %wsplat, %d, %acc : vector<8xf32>
+      scf.yield %next : vector<8xf32>
+    }
+    vector.store %sum, %yv[%token, %col] : vector<8xf32>, view<[%n]x[%c2304]xf32>
+    %shards = config.get @inkling.shards : index
+    %sharded = index.cmp ugt, %shards, %c1 : index
+    scf.if %sharded {
+      %push_row = index.add %pushed_row, %token : index
+      %row_at = index.scale %push_row, %o4608 : index, offset -> offset
+      %col_bytes = index.scale %col, %o2 : index, offset -> offset
+      %at = index.add %row_at, %col_bytes : offset
+      %to = buffer.view %pushed[%at] : buffer -> view<8xbf16>
+      %narrow = vector.fptrunc %sum : vector<8xf32> to vector<8xbf16>
+      vector.store %narrow, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xbf16>, view<8xbf16>
+    }
   }
-  view.store %sum, %yv[%token, %col] : f32, view<[%n]x[%c2304]xf32>
   kernel.return
 }

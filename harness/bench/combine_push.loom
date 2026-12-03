@@ -1,0 +1,61 @@
+// The combine that also pushes its partial against the combine it replaced: identical f32 sums, bit for bit, and the pushed bf16 equal to those sums narrowed.
+// loom-test RESULT.loombc --device=amdgpu://ORDINAL --config-file=harness/bench/config/tp2_decode.json
+
+kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer, %pushed: buffer, %pushed_row: index)
+
+// The previous combine, one column a lane.
+kernel.def export("combine_reference") @combine_reference(%n: index) {
+  %c1 = index.constant 1 : index
+  %c9 = index.constant 9 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c9, %n, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer, %narrow: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  %c256 = index.constant 256 : index
+  %c2304 = index.constant 2304 : index
+  %origin = index.constant 0 : offset
+  %gx = kernel.workgroup.id<x> : index
+  %token_raw = kernel.workgroup.id<y> : index
+  %tid = kernel.workitem.id<x> : index
+  %token = index.assume %token_raw [ge(%token_raw, 0), lt(%token_raw, %n)] : index
+  %col_raw = index.madd %gx, %c256, %tid : index
+  %col = index.assume %col_raw [ge(%col_raw, 0), lt(%col_raw, 2304)] : index
+  %routes = index.mul %n, %c8 : index
+  %dv = buffer.view %dout[%origin] : buffer -> view<[%routes]x[%c2304]xf32>
+  %wv = buffer.view %wts[%origin] : buffer -> view<[%routes]xf32>
+  %yv = buffer.view %y[%origin] : buffer -> view<[%n]x[%c2304]xf32>
+  %hv = buffer.view %narrow[%origin] : buffer -> view<[%n]x[%c2304]xbf16>
+  %zero = scalar.constant 0.0 : f32
+  %base = index.mul %token, %c8 : index
+  %sum = scf.for %s = [%c0 to %c8 step %c1](%acc = %zero : f32) -> (f32) unroll schedule(linear) {
+    %route_raw = index.add %base, %s : index
+    %route = index.assume %route_raw [ge(%route_raw, 0), lt(%route_raw, %routes)] : index
+    %w = view.load %wv[%route] : view<[%routes]xf32> -> f32
+    %d = view.load %dv[%route, %col] : view<[%routes]x[%c2304]xf32> -> f32
+    %next = scalar.fmaf %w, %d, %acc : f32
+    scf.yield %next : f32
+  }
+  view.store %sum, %yv[%token, %col] : f32, view<[%n]x[%c2304]xf32>
+  %h = scalar.fptrunc %sum : f32 to bf16
+  view.store %h, %hv[%token, %col] : bf16, view<[%n]x[%c2304]xbf16>
+  kernel.return
+}
+
+check.case public @combine_push_bits_case {
+  %n = check.literal value(203) : index
+  %seed = check.param.seed base(9660) count(1) : i64
+  %push_row = check.literal value(0) : index
+  %dout = check.generate.random.uniform seed(%seed) range(-3.0 to 3.0) : tensor<3741696xf32>
+  %wts = check.generate.random.uniform seed(%seed) range(0.0 to 1.0) : tensor<1624xf32>
+  %old_y = check.generate.fill value(0.0) : tensor<467712xf32>
+  %old_h = check.generate.fill value(0.0) : tensor<467712xbf16>
+  %new_y = check.generate.fill value(0.0) : tensor<467712xf32>
+  %new_h = check.generate.fill value(0.0) : tensor<467712xbf16>
+  kernel.launch @combine_reference[%n](%n, %dout, %wts, %old_y, %old_h) : [index](index, tensor<3741696xf32>, tensor<1624xf32>, tensor<467712xf32>, tensor<467712xbf16>)
+  kernel.launch @inkling_experts_combine[%n](%n, %dout, %wts, %new_y, %new_h, %push_row) : [index](index, tensor<3741696xf32>, tensor<1624xf32>, tensor<467712xf32>, tensor<467712xbf16>, index)
+  check.expect.bitwise actual(%new_y) expected(%old_y) : tensor<467712xf32>
+  check.expect.bitwise actual(%new_h) expected(%old_h) : tensor<467712xbf16>
+  check.return
+}

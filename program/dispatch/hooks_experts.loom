@@ -30,7 +30,9 @@ target.decl @inkling_execution
 
 kernel.decl @inkling_conv_res_combine(%cap: index) launch(%cap_in: index, %site_in: index, %visit_in: index, %bank_on_in: index, %bank_origin_in: index, %spans: buffer, %state: buffer, %y: buffer, %conv_w: buffer, %cur: buffer, %bank: buffer, %dout: buffer, %wts: buffer)
 
-kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer)
+kernel.decl @inkling_experts_combine(%n: index) launch(%n: index, %dout: buffer, %wts: buffer, %y: buffer, %pushed: buffer, %pushed_row: index)
+
+config.decl @inkling.packet_capacity : %value: index where [range(%value, 2, 2147483646)]
 
 kernel.decl @inkling_experts_down(%n: index) launch(%n: index, %wtype: index, %act: buffer, %tasks: buffer, %w: buffer, %scales: buffer, %dout: buffer)
 
@@ -110,7 +112,7 @@ command.def public target(@inkling_execution) @inkling_hook_router(%layer: index
   command.return
 }
 
-command.def public target(@inkling_execution) @inkling_hook_experts(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer) {
+command.def public target(@inkling_execution) @inkling_hook_experts(%layer: index, %visit: index, %pass: index) launch(%parameters: buffer, %span_table: buffer, %token_map: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %cur: buffer, %blocks: buffer, %bank: buffer, %x: buffer, %xn: buffer, %small: buffer, %q: buffer, %k: buffer, %v: buffer, %r: buffer, %gate: buffer, %ab: buffer, %ob: buffer, %y: buffer, %peer_in: buffer) {
   %cap = config.get @inkling.tokens : index
   %wtype = func.call pure @inkling_expert_wtype(%layer) : (index) -> (index)
   %i0 = index.constant 0 : index
@@ -262,7 +264,10 @@ command.def public target(@inkling_execution) @inkling_hook_experts(%layer: inde
   scf.if %fuse {
   kernel.launch @inkling_conv_res_combine[%cap](%cap, %i4352, %convv, %bank_on, %bank_origin, %span_table, %arena, %y, %wb24, %cur, %bank, %dout, %ob) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   } else {
-  kernel.launch @inkling_experts_combine[%cap](%cap, %dout, %ob, %y) : [index](index, buffer, buffer, buffer)
+  // Half 1 of the peer's region, in @inkling_peer_reduce's layout.
+  %packet = config.get @inkling.packet_capacity : index
+  %half_rows = index.add %packet, %packet : index
+  kernel.launch @inkling_experts_combine[%cap](%cap, %dout, %ob, %y, %peer_in, %half_rows) : [index](index, buffer, buffer, buffer, buffer, index)
   }
   command.return
 }
