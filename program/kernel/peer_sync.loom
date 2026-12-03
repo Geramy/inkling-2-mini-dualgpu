@@ -385,7 +385,7 @@ func.def public inline @inkling_peer_raise(%flags: buffer, %shard: index, %word:
 kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch(%mode_in: index, %flags: buffer, %spans: buffer) {
+} launch(%mode_in: index, %flags: buffer, %spans: buffer, %pushed: buffer, %pushed_at: offset) {
   %one32 = scalar.constant 1 : i32
   %zero32 = scalar.constant 0 : i32
   %shard = config.get @inkling.shard : index
@@ -409,6 +409,12 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %digest = view.load %header[2] : view<4xi32> -> i32
   func.call @inkling_peer_note(%flags, %shard, %digest_word, %digest) : (buffer, index, index, i32)
   func.call @inkling_peer_note(%flags, %shard, %spans_word, %live_spans) : (buffer, index, index, i32)
+  // The partial was pushed into the peer's region with posted writes, which
+  // nothing orders against the flag in host memory. A read from the same
+  // region cannot pass them, so once it returns they have landed, and the
+  // release below waits for it.
+  %flush_view = buffer.view %pushed[%pushed_at] : buffer -> view<1xi32>
+  %flushed = view.load<volatile> %flush_view[0] {cache_scope = system, cache_temporal = bypass} : view<1xi32> -> i32
   %previous = view.atomic.rmw<addi> %one32, %mine[0] {ordering = release, scope = system} : i32, view<1xi32> -> i32
   %target = scalar.addi %previous, %one32 : i32
   func.call @inkling_peer_await(%flags, %shard, %shards, %published_word, %target) : (buffer, index, index, index, i32)
@@ -544,9 +550,9 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
     // started from, so both cards sum the same two bf16 values and stay
     // bit-identical. Reading the f32 here would make the router see different
     // inputs on each card.
-    %ours = buffer.view %own[%pub_at] : buffer -> view<8xbf16>
     %theirs = buffer.view %peer[%pub_at] : buffer -> view<8xbf16>
-    %an = vector.load %ours[%c0] : view<8xbf16> -> vector<8xbf16>
+    %wide = vector.load %mine[%c0] : view<8xf32> -> vector<8xf32>
+    %an = vector.fptrunc %wide : vector<8xf32> to vector<8xbf16>
     %bn = vector.load<volatile> %theirs[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xbf16> -> vector<8xbf16>
     %a = vector.extf %an : vector<8xbf16> to vector<8xf32>
     %b = vector.extf %bn : vector<8xbf16> to vector<8xf32>
@@ -567,9 +573,9 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
     %pub_byte = index.scale %w, %c2 : index, offset -> offset
     %pub_off = index.add %pub_row_origin, %pub_byte : offset
     %pub_at = index.add %pub_off, %base : offset
-    %ours = buffer.view %own[%pub_at] : buffer -> view<1xbf16>
     %theirs = buffer.view %peer[%pub_at] : buffer -> view<1xbf16>
-    %an = view.load %ours[0] : view<1xbf16> -> bf16
+    %tail_wide = view.load %mine[0] : view<1xf32> -> f32
+    %an = scalar.fptrunc %tail_wide : f32 to bf16
     %bn = view.load<volatile> %theirs[0] {cache_scope = system, cache_temporal = bypass} : view<1xbf16> -> bf16
     %a = scalar.extf %an : bf16 to f32
     %b = scalar.extf %bn : bf16 to f32
@@ -602,9 +608,9 @@ command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index)
   %lane_bytes = index.constant 9216 : offset
   %half_bytes = index.scale %packet, %lane_bytes : index, offset -> offset
   %base = index.scale %half, %half_bytes : index, offset -> offset
-  kernel.launch @inkling_peer_copy[%cap](%partial, %peer_out, %base) : [index](buffer, buffer, offset)
-  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
-  kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_in, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
+  kernel.launch @inkling_peer_copy[%cap](%partial, %peer_in, %base) : [index](buffer, buffer, offset)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans, %peer_in, %base) : [index](index, buffer, buffer, buffer, offset)
+  kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_out, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
   command.return
 }
 
@@ -980,16 +986,18 @@ kernel.def export("inkling_peer_race_combine") @inkling_peer_race_combine(%rows:
 
 command.def public target(@inkling_execution) @inkling_peer_head_maxima(%rows: index) launch(%logits: buffer, %scratch: buffer, %epoch: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
   %publish_exchange = index.constant 4 : index
+  %no_push = index.constant 0 : offset
   kernel.launch @inkling_peer_head_publish[%rows](%logits, %scratch, %epoch, %peer_out) : [index](buffer, buffer, buffer, buffer)
-  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans, %peer_in, %no_push) : [index](index, buffer, buffer, buffer, offset)
   kernel.launch @inkling_peer_head_combine[%rows](%logits, %scratch, %epoch, %peer_in, %peer_out, %flags) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }
 
 command.def public target(@inkling_execution) @inkling_peer_head_race(%rows: index) launch(%scratch: buffer, %epoch: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
   %publish_exchange = index.constant 4 : index
+  %no_push = index.constant 0 : offset
   kernel.launch @inkling_peer_race_publish[%rows](%scratch, %epoch, %peer_out) : [index](buffer, buffer, buffer)
-  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans, %peer_in, %no_push) : [index](index, buffer, buffer, buffer, offset)
   kernel.launch @inkling_peer_race_combine[%rows](%scratch, %epoch, %peer_in, %peer_out, %flags) : [index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
