@@ -10,6 +10,41 @@ target.decl @inkling_experts_gfx12
 
 target.decl @inkling_experts_gfx1100
 
+// Units of NVFP4 weight loads the single-route decode loops keep in flight; 0 selects their hand-scheduled one-ahead loops.
+template.decl @inkling.tune.experts.gate_up_read_ahead() -> (index)
+
+template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_gate_up_read_ahead_gfx11() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_gate_up_read_ahead_gfx12() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.gate_up_read_ahead> device target(@inkling_experts_gfx1100) priority(30) @inkling_experts_gate_up_read_ahead_gfx1100() -> (index) {
+  %value = index.constant 4 : index
+  template.return %value : index
+}
+
+template.decl @inkling.tune.experts.down_read_ahead() -> (index)
+
+template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx11) priority(20) @inkling_experts_down_read_ahead_gfx11() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx12) priority(20) @inkling_experts_down_read_ahead_gfx12() -> (index) {
+  %value = index.constant 0 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.experts.down_read_ahead> device target(@inkling_experts_gfx1100) priority(30) @inkling_experts_down_read_ahead_gfx1100() -> (index) {
+  %value = index.constant 5 : index
+  template.return %value : index
+}
+
 // UE4M3 scale of sub-block `sub` of a scale word, times 2^14.
 template.decl @inkling.experts.nvfp4_scale14(%word: i32, %sub: index) -> (f32)
 
