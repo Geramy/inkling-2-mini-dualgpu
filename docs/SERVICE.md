@@ -165,8 +165,10 @@ other by more than `--max-skew` requests and the conversation is shorter than
 `--reprefill-tokens`, in which case recomputing elsewhere is cheaper than
 waiting. A replica that fails or answers 5xx is set aside for a cool-off and the
 request is retried once on the other. `/router/status` reports each replica's
-in-flight count, health and request counts. The router has been tested against
-mock backends only; it has not yet run against a real `loom-serve`.
+in-flight count, health and request counts. With replica A alone running, 64
+users through the router passed both turns (2026-12-03); the 8 requests first
+sent to the stopped replica B were refused and retried on A without a client
+error. Failover between two live replicas has not been tested.
 
 ### Requests
 
