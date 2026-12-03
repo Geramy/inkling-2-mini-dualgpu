@@ -1,0 +1,161 @@
+// The KV-group prefill attention tile against the per-head one: identical outputs, bit for bit, on two spans (one from position 0, one past the
+// 1024-key window with its earlier keys in the cache), in a local and a global visit.
+// loom-test RESULT.loombc --device=amdgpu://ORDINAL --config-file=harness/bench/config/tp2_decode.json
+
+kernel.decl @inkling_attn_tile(%grid_x: index, %grid_y: index, %grid_z: index) launch(%cap_in: index, %span_cap: index, %mode: index, %global: index, %split_blocks: index, %max_splits: index, %max_blocks: index, %kv_origin: offset, %spans: buffer, %rows: buffer, %state: buffer, %q: buffer, %r: buffer, %k_act: buffer, %v_act: buffer, %rel_bias: buffer, %sink: buffer, %gate: buffer, %out: buffer, %partial: buffer)
+
+kernel.decl @inkling_attn_tile_gqa(%grid_x: index, %grid_y: index) launch(%cap_in: index, %span_cap: index, %global: index, %max_blocks: index, %kv_origin: offset, %spans: buffer, %rows: buffer, %state: buffer, %q: buffer, %r: buffer, %k_act: buffer, %v_act: buffer, %rel_bias: buffer, %sink: buffer, %gate: buffer, %out: buffer)
+
+kernel.def export("attn_gqa_setup") @attn_gqa_setup() {
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c64, %c1, %c1) : index
+} launch(%spans: buffer, %rows: buffer, %len0: index, %len1: index, %pos1: index) {
+  %origin = index.constant 0 : offset
+  %c3 = index.constant 3 : index
+  %c5 = index.constant 5 : index
+  %c11 = index.constant 11 : index
+  %c16 = index.constant 16 : index
+  %c1024 = index.constant 1024 : index
+  %c2048 = index.constant 2048 : index
+  %tid = kernel.workitem.id<x> : index
+  %sv = buffer.view %spans[%origin] : buffer -> view<36xi32>
+  %rv = buffer.view %rows[%origin] : buffer -> view<2048xi64>
+  %mv = buffer.view %rows[%origin] : buffer -> view<4096xi32>
+  %lead = index.cmp eq, %tid, %c3 : index
+  scf.if %lead {
+    %n2 = scalar.constant 2 : i32
+    %n0 = scalar.constant 0 : i32
+    %n1 = scalar.constant 1 : i32
+    %total = index.add %len0, %len1 : index
+    %w_total = index.cast %total : index to i32
+    %w_len0 = index.cast %len0 : index to i32
+    %w_len1 = index.cast %len1 : index to i32
+    %w_pos1 = index.cast %pos1 : index to i32
+    view.store %n2, %sv[0] : i32, view<36xi32>
+    view.store %w_total, %sv[1] : i32, view<36xi32>
+    view.store %n0, %sv[4] : i32, view<36xi32>
+    view.store %w_len0, %sv[5] : i32, view<36xi32>
+    view.store %n0, %sv[10] : i32, view<36xi32>
+    view.store %n0, %sv[11] : i32, view<36xi32>
+    view.store %w_len0, %sv[12] : i32, view<36xi32>
+    view.store %w_len1, %sv[13] : i32, view<36xi32>
+    view.store %w_pos1, %sv[18] : i32, view<36xi32>
+    view.store %n1, %sv[19] : i32, view<36xi32>
+    %m0 = scalar.constant 4096 : i64
+    %m1 = scalar.constant 8192 : i64
+    view.store %m0, %rv[4] : i64, view<2048xi64>
+    view.store %m1, %rv[9] : i64, view<2048xi64>
+  }
+  %scrambled = index.madd %tid, %c5, %c11 : index
+  %page = index.rem %scrambled, %c16 : index
+  %page32 = index.cast %page : index to i32
+  %at0 = index.add %c1024, %tid : index
+  %at1 = index.add %c2048, %tid : index
+  view.store %page32, %mv[%at0] : i32, view<4096xi32>
+  view.store %page32, %mv[%at1] : i32, view<4096xi32>
+  kernel.return
+}
+
+check.case public @attn_gqa_bits_case {
+  %global = check.param.choice values([0, 1]) name("global") : index
+  %seed = check.param.seed base(9450) count(1) : i64
+  %cap = check.literal value(160) : index
+  %span_cap = check.literal value(4) : index
+  %mode = check.literal value(0) : index
+  %one = check.literal value(1) : index
+  %max_blocks = check.literal value(64) : index
+  %tiles = check.literal value(14) : index
+  %heads = check.literal value(12) : index
+  %kv_heads = check.literal value(4) : index
+  %kv_origin = check.literal value(0) : offset
+  %spans = check.generate.fill value(0) : tensor<36xi32>
+  %rows = check.generate.fill value(0) : tensor<2048xi64>
+  %state = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1048576xf16>
+  %q = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<491520xf32>
+  %r = check.generate.random.uniform seed(%seed) range(-0.5 to 0.5) : tensor<61440xf32>
+  %k = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<163840xf16>
+  %v = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<163840xf16>
+  %rb = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<16384xf32>
+  %sink = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<3840xf32>
+  %gate = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<491520xf32>
+  %old = check.generate.fill value(0.5) : tensor<491520xf32>
+  %new = check.generate.fill value(0.5) : tensor<491520xf32>
+  %partial = check.generate.fill value(0.0) : tensor<16384xf32>
+  %len0 = check.literal value(100) : index
+  %len1 = check.literal value(60) : index
+  %pos1 = check.literal value(1100) : index
+  kernel.launch @attn_gqa_setup(%spans, %rows, %len0, %len1, %pos1) : (tensor<36xi32>, tensor<2048xi64>, index, index, index)
+  kernel.launch @inkling_attn_tile[%tiles, %heads, %one](%cap, %span_cap, %mode, %global, %one, %one, %max_blocks, %kv_origin, %spans, %rows, %state, %q, %r, %k, %v, %rb, %sink, %gate, %old, %partial) : [index, index, index](index, index, index, index, index, index, index, offset, tensor<36xi32>, tensor<2048xi64>, tensor<1048576xf16>, tensor<491520xf32>, tensor<61440xf32>, tensor<163840xf16>, tensor<163840xf16>, tensor<16384xf32>, tensor<3840xf32>, tensor<491520xf32>, tensor<491520xf32>, tensor<16384xf32>)
+  kernel.launch @inkling_attn_tile_gqa[%tiles, %kv_heads](%cap, %span_cap, %global, %max_blocks, %kv_origin, %spans, %rows, %state, %q, %r, %k, %v, %rb, %sink, %gate, %new) : [index, index](index, index, index, index, offset, tensor<36xi32>, tensor<2048xi64>, tensor<1048576xf16>, tensor<491520xf32>, tensor<61440xf32>, tensor<163840xf16>, tensor<163840xf16>, tensor<16384xf32>, tensor<3840xf32>, tensor<491520xf32>, tensor<491520xf32>)
+  check.expect.bitwise actual(%new) expected(%old) : tensor<491520xf32>
+  check.return
+}
+
+check.case public @attn_tile_head_case {
+  %seed = check.param.seed base(9451) count(1) : i64
+  %cap = check.literal value(1536) : index
+  %span_cap = check.literal value(4) : index
+  %mode = check.literal value(0) : index
+  %global = check.literal value(0) : index
+  %one = check.literal value(1) : index
+  %max_blocks = check.literal value(64) : index
+  %tiles = check.literal value(100) : index
+  %heads = check.literal value(12) : index
+  %kv_heads = check.literal value(4) : index
+  %kv_origin = check.literal value(0) : offset
+  %len0 = check.literal value(1024) : index
+  %len1 = check.literal value(512) : index
+  %pos1 = check.literal value(1100) : index
+  %spans = check.generate.fill value(0) : tensor<36xi32>
+  %rows = check.generate.fill value(0) : tensor<2048xi64>
+  %state = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1048576xf16>
+  %q = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<4718592xf32>
+  %r = check.generate.random.uniform seed(%seed) range(-0.5 to 0.5) : tensor<589824xf32>
+  %k = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1572864xf16>
+  %v = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1572864xf16>
+  %rb = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<16384xf32>
+  %sink = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<36864xf32>
+  %gate = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<4718592xf32>
+  %out = check.generate.fill value(0.5) : tensor<4718592xf32>
+  %partial = check.generate.fill value(0.0) : tensor<16384xf32>
+  kernel.launch @attn_gqa_setup(%spans, %rows, %len0, %len1, %pos1) : (tensor<36xi32>, tensor<2048xi64>, index, index, index)
+  kernel.launch @inkling_attn_tile[%tiles, %heads, %one](%cap, %span_cap, %mode, %global, %one, %one, %max_blocks, %kv_origin, %spans, %rows, %state, %q, %r, %k, %v, %rb, %sink, %gate, %out, %partial) : [index, index, index](index, index, index, index, index, index, index, offset, tensor<36xi32>, tensor<2048xi64>, tensor<1048576xf16>, tensor<4718592xf32>, tensor<589824xf32>, tensor<1572864xf16>, tensor<1572864xf16>, tensor<16384xf32>, tensor<36864xf32>, tensor<4718592xf32>, tensor<4718592xf32>, tensor<16384xf32>)
+  check.return
+}
+
+check.benchmark<@attn_tile_head_case> @attn_tile_head_n1536
+
+check.case public @attn_tile_gqa_case {
+  %seed = check.param.seed base(9451) count(1) : i64
+  %cap = check.literal value(1536) : index
+  %span_cap = check.literal value(4) : index
+  %mode = check.literal value(0) : index
+  %global = check.literal value(0) : index
+  %one = check.literal value(1) : index
+  %max_blocks = check.literal value(64) : index
+  %tiles = check.literal value(100) : index
+  %heads = check.literal value(12) : index
+  %kv_heads = check.literal value(4) : index
+  %kv_origin = check.literal value(0) : offset
+  %len0 = check.literal value(1024) : index
+  %len1 = check.literal value(512) : index
+  %pos1 = check.literal value(1100) : index
+  %spans = check.generate.fill value(0) : tensor<36xi32>
+  %rows = check.generate.fill value(0) : tensor<2048xi64>
+  %state = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1048576xf16>
+  %q = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<4718592xf32>
+  %r = check.generate.random.uniform seed(%seed) range(-0.5 to 0.5) : tensor<589824xf32>
+  %k = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1572864xf16>
+  %v = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<1572864xf16>
+  %rb = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<16384xf32>
+  %sink = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<36864xf32>
+  %gate = check.generate.random.uniform seed(%seed) range(-2.0 to 2.0) : tensor<4718592xf32>
+  %out = check.generate.fill value(0.5) : tensor<4718592xf32>
+  %partial = check.generate.fill value(0.0) : tensor<16384xf32>
+  kernel.launch @attn_gqa_setup(%spans, %rows, %len0, %len1, %pos1) : (tensor<36xi32>, tensor<2048xi64>, index, index, index)
+  kernel.launch @inkling_attn_tile_gqa[%tiles, %kv_heads](%cap, %span_cap, %global, %max_blocks, %kv_origin, %spans, %rows, %state, %q, %r, %k, %v, %rb, %sink, %gate, %out) : [index, index](index, index, index, index, offset, tensor<36xi32>, tensor<2048xi64>, tensor<1048576xf16>, tensor<4718592xf32>, tensor<589824xf32>, tensor<1572864xf16>, tensor<1572864xf16>, tensor<16384xf32>, tensor<36864xf32>, tensor<4718592xf32>, tensor<4718592xf32>)
+  check.return
+}
+
+check.benchmark<@attn_tile_gqa_case> @attn_tile_gqa_n1536

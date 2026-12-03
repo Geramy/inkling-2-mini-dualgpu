@@ -6,6 +6,8 @@ kernel.decl @inkling_attn_prep(%cap: index) launch(%cap_in: index, %span_cap: in
 
 kernel.decl @inkling_attn_tile(%grid_x: index, %grid_y: index, %grid_z: index) launch(%cap_in: index, %span_cap: index, %mode: index, %global: index, %split_blocks: index, %max_splits: index, %max_blocks: index, %kv_origin: offset, %spans: buffer, %rows: buffer, %state: buffer, %q: buffer, %r: buffer, %k_act: buffer, %v_act: buffer, %rel_bias: buffer, %sink: buffer, %gate: buffer, %out: buffer, %partial: buffer)
 
+kernel.decl @inkling_attn_tile_gqa(%grid_x: index, %grid_y: index) launch(%cap_in: index, %span_cap: index, %global: index, %max_blocks: index, %kv_origin: offset, %spans: buffer, %rows: buffer, %state: buffer, %q: buffer, %r: buffer, %k_act: buffer, %v_act: buffer, %rel_bias: buffer, %sink: buffer, %gate: buffer, %out: buffer)
+
 config.decl @inkling.heads_first : %value: index where [range(%value, 0, 23)]
 
 config.decl @inkling.heads_count : %value: index where [range(%value, 1, 24)]
@@ -38,6 +40,19 @@ template.def<@inkling.tune.attn.split_blocks> target(@inkling_rdna3) @inkling_at
 
 template.def<@inkling.tune.attn.split_blocks> target(@inkling_rdna4) @inkling_attn_split_blocks_gfx1201(%context: index, %global: index) -> (index) {
   %value = index.constant 1 : index
+  template.return %value : index
+}
+
+// Largest packet whose multi-token tiles go through @inkling_attn_tile_gqa.
+template.decl @inkling.tune.attn.gqa_tile_tokens() -> (index)
+
+template.def<@inkling.tune.attn.gqa_tile_tokens> target(@inkling_rdna3) @inkling_attn_gqa_tile_tokens_gfx11() -> (index) {
+  %value = index.constant 47 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.attn.gqa_tile_tokens> target(@inkling_rdna4) @inkling_attn_gqa_tile_tokens_gfx12() -> (index) {
+  %value = index.constant 47 : index
   template.return %value : index
 }
 
@@ -155,7 +170,14 @@ command.def public target(@inkling_execution) @inkling_hook_attn(%layer: index, 
   %partial = buffer.alloca<global> align(256) %partial_bytes : buffer
   %w1 = command.parameter %parameters, "blk.{}.attn_rel_bias.weight"[%layer] : view<16384xf32>
   %wb2 = command.parameter.base %w1 : view<16384xf32> -> buffer
-  scf.if %multi_rows {
+  %gqa_tokens = template.apply<@inkling.tune.attn.gqa_tile_tokens>() : () -> (index)
+  %gqa = index.cmp ule, %cap, %gqa_tokens : index
+  %multi_gqa = scalar.andi %multi_rows, %gqa : i1
+  %multi_head = scalar.xori %multi_gqa, %multi_rows : i1
+  scf.if %multi_gqa {
+  kernel.launch @inkling_attn_tile_gqa[%tile_bound, %i8](%cap, %span_cap, %gl, %max_blocks, %kv_origin, %span_table, %origins, %arena, %q, %r, %xn, %x, %wb2, %small, %gate, %ab) : [index, index](index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  scf.if %multi_head {
   kernel.launch @inkling_attn_tile[%tile_bound, %i24, %i1](%cap, %span_cap, %i0, %gl, %split, %max_splits, %max_blocks, %kv_origin, %span_table, %origins, %arena, %q, %r, %xn, %x, %wb2, %small, %gate, %ab, %partial) : [index, index, index](index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @inkling_attn_tile[%span_cap, %i8, %max_splits](%cap, %span_cap, %i1, %gl, %split, %max_splits, %max_blocks, %kv_origin, %span_table, %origins, %arena, %q, %r, %xn, %x, %wb2, %small, %gate, %ab, %partial) : [index, index, index](index, index, index, index, index, index, index, offset, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
