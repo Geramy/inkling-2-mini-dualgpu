@@ -1,0 +1,48 @@
+// Exact equality of the two NVFP4 code decodes: every combination of four nibbles, mirrored into both halves of the first word, and a random second word.
+// loom-link harness/bench/nvfp4_codes_check.loom program/lib/inkling/*.loom program/config.loom program/card_defaults.loom program/dispatch/targets.loom program/lib/vendor/q8_0.loom --mode=merge --to=bc --output=OUT.loombc
+// loom-test OUT.loombc --device=amdgpu://ORDINAL --config-file=harness/bench/config/tp2_decode.json
+
+func.decl @inkling_nvfp4_codes_fast(%w0: i32, %w1: i32) -> (vector<16xf16>)
+func.decl @inkling_nvfp4_codes_bytes(%w0: i32, %w1: i32) -> (vector<16xf16>)
+
+kernel.def export("nvfp4_codes_pair") @nvfp4_codes_pair() {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%c256, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%second: buffer, %old: buffer, %new: buffer) {
+  %origin = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %c8 = index.constant 8 : index
+  %item_raw = kernel.workitem.id<x> : index
+  %group_raw = kernel.workgroup.id<x> : index
+  %item = index.assume %item_raw [ge(%item_raw, 0), lt(%item_raw, 256)] : index
+  %group = index.assume %group_raw [ge(%group_raw, 0), lt(%group_raw, 256)] : index
+  %base = index.mul %group, %c256 : index
+  %t = index.add %base, %item : index
+  %t32 = index.cast %t : index to i32
+  %c16 = scalar.constant 16 : i32
+  %mirror = scalar.shli %t32, %c16 : i32
+  %w0 = scalar.ori %t32, %mirror : i32
+  %sv = buffer.view %second[%origin] : buffer -> view<65536xi32>
+  %w1 = view.load %sv[%t] : view<65536xi32> -> i32
+  %reference = func.call @inkling_nvfp4_codes_fast(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
+  %built = func.call @inkling_nvfp4_codes_bytes(%w0, %w1) : (i32, i32) -> (vector<16xf16>)
+  %rw = vector.bitcast %reference : vector<16xf16> to vector<8xi32>
+  %bw = vector.bitcast %built : vector<16xf16> to vector<8xi32>
+  %slot = index.mul %t, %c8 : index
+  %ov = buffer.view %old[%origin] : buffer -> view<524288xi32>
+  %nv = buffer.view %new[%origin] : buffer -> view<524288xi32>
+  vector.store %rw, %ov[%slot] : vector<8xi32>, view<524288xi32>
+  vector.store %bw, %nv[%slot] : vector<8xi32>, view<524288xi32>
+  kernel.return
+}
+
+check.case public @nvfp4_codes_case {
+  %seed = check.param.seed base(4711) count(1) : i64
+  %second = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<65536xi32>
+  %old = check.generate.fill value(0) : tensor<524288xi32>
+  %new = check.generate.fill value(1) : tensor<524288xi32>
+  kernel.launch @nvfp4_codes_pair(%second, %old, %new) : (tensor<65536xi32>, tensor<524288xi32>, tensor<524288xi32>)
+  check.expect.bitwise actual(%new) expected(%old) : tensor<524288xi32>
+  check.return
+}
