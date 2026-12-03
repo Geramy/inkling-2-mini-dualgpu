@@ -10,6 +10,10 @@ kernel.decl @inkling_prep_spans() launch(%metadata: buffer, %origins: buffer, %s
 
 kernel.decl @inkling_fork_state() launch(%span_table: buffer, %arena: buffer)
 
+config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+
+command.decl @inkling_peer_plan() launch(%spans: buffer)
+
 kernel.decl @inkling_capture_rows() launch(%src_width: index, %col: index, %half: index, %metadata: buffer, %src: buffer, %residual: buffer)
 
 target.decl @inkling_execution
@@ -91,6 +95,12 @@ command.def public target(@inkling_execution) @inkling_model() launch(%parameter
   command.serial {
     kernel.launch @inkling_prep_spans(%metadata, %origins, %span_table, %token_map) : (buffer, buffer, buffer, buffer)
     kernel.launch @inkling_fork_state(%span_table, %arena) : (buffer, buffer)
+    %shards = config.get @inkling.shards : index
+    %c1_shard = index.constant 1 : index
+    %sharded = index.cmp ugt, %shards, %c1_shard : index
+    scf.if %sharded {
+      command.launch @inkling_peer_plan(%span_table) : (buffer)
+    }
     command.launch @inkling_hook_embed(%parameters, %metadata, %tokens, %embd, %cur) : (buffer, buffer, buffer, buffer, buffer)
     %capture = config.get @inkling.capture_id : index
     command.launch @inkling_hook_debug[%capture](%parameters, %metadata, %cur, %residual) : [index](buffer, buffer, buffer, buffer)

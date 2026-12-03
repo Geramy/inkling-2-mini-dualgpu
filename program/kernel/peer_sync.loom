@@ -396,6 +396,7 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
   %step_word = index.constant 22 : index
   %digest_word = index.constant 16 : index
   %spans_word = index.constant 17 : index
+  %c0_offset = index.constant 0 : offset
   %mine_origin = func.call @inkling_peer_slot(%flags, %shard, %published_word) : (buffer, index, index) -> (offset)
   %mine = buffer.view %flags[%mine_origin] : buffer -> view<1xi32>
   %c4 = index.constant 4 : index
@@ -411,7 +412,9 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
     // Published BEFORE the release store that raises PUBLISHED, so that one
     // store advertises the digest and the partial together and a peer that has
     // observed the counter has observed both.
-    %digest, %live_spans = func.call @inkling_peer_plan_digest(%spans) : (buffer) -> (i32, i32)
+    %header = buffer.view %spans[%c0_offset] : buffer -> view<4xi32>
+    %live_spans = view.load %header[0] : view<4xi32> -> i32
+    %digest = view.load %header[2] : view<4xi32> -> i32
     func.call @inkling_peer_note(%flags, %shard, %digest_word, %digest) : (buffer, index, index, i32)
     func.call @inkling_peer_note(%flags, %shard, %spans_word, %live_spans) : (buffer, index, index, i32)
     %previous = view.atomic.rmw<addi> %one32, %mine[0] {ordering = release, scope = system} : i32, view<1xi32> -> i32
@@ -595,5 +598,24 @@ command.def public target(@inkling_execution) @inkling_peer_reduce(%half: index)
   kernel.launch @inkling_peer_copy[%cap](%partial, %peer_out, %base) : [index](buffer, buffer, offset)
   kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
   kernel.launch @inkling_peer_accumulate[%cap, %bands](%partial, %peer_in, %peer_out, %flags, %base) : [index, index](buffer, buffer, buffer, buffer, offset)
+  command.return
+}
+
+// Folds the plan once a step into the span table's spare header word 2, so the
+// gate at each of the step's 96 reduce points republishes a word instead of
+// refolding every span.
+kernel.def export("inkling_peer_digest") @inkling_peer_digest() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%spans: buffer) {
+  %origin = index.constant 0 : offset
+  %digest, %live_spans = func.call @inkling_peer_plan_digest(%spans) : (buffer) -> (i32, i32)
+  %header = buffer.view %spans[%origin] : buffer -> view<4xi32>
+  view.store %digest, %header[2] : i32, view<4xi32>
+  kernel.return
+}
+
+command.def public target(@inkling_execution) @inkling_peer_plan() launch(%spans: buffer) {
+  kernel.launch @inkling_peer_digest(%spans) : (buffer)
   command.return
 }

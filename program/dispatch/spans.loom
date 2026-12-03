@@ -6,7 +6,7 @@ config.decl @inkling.packet_capacity : %value: index where [range(%value, 2, 214
 
 target.decl @target
 
-// Span table: four header words {span count, live tokens, 0, 0}, then eight words per span {first token, length, read slot lo, read slot hi, write slot lo, write slot hi, position, row}.
+// Span table: four header words {span count, live tokens, plan digest (sharded; filled by @inkling_peer_plan), 0}, then eight words per span {first token, length, read slot lo, read slot hi, write slot lo, write slot hi, position, row}.
 // Slot words are arena byte offsets of the row recurrent region. Token map: four words per token {span, row, position, index in span}.
 kernel.def target(@target) @inkling_prep_spans() {
   %spans = config.get @inkling.spans : index
