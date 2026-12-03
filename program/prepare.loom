@@ -170,7 +170,7 @@ func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -
   func.return %shards, %shard, %decomposable : i64, i64, i64
 }
 
-func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %packet_capacity: i64, %source: i32, %shards: i64, %shard: i64, %decomposable: i64) -> (i32) {
+func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %packet_capacity: i64, %source: i32, %shards: i64, %shard: i64, %decomposable: i64, %rows: i64) -> (i32) {
   %root = buffer.constant utf8("inkling_model") : buffer
   %stage = func.call @stage(%root, %tokens) : (buffer, i64) -> (i32)
   %tokens_key = buffer.constant utf8("inkling.tokens") : buffer
@@ -291,49 +291,32 @@ func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %p
   func.call @config_i64(%stage, %first_key, %block_first) : (i32, buffer, i64)
   %count_key = buffer.constant utf8("inkling.expert_block_count") : buffer
   func.call @config_i64(%stage, %count_key, %block_count) : (i32, buffer, i64)
-  // This card's slice of the vocabulary, for the head projection.
+  // This card's slice of the vocabulary, for the head projection. At more than
+  // one shard every card projects only its own slice, and the sampler's
+  // results are combined across cards by the output head's exchanges in
+  // program/kernel/peer_sync.loom: greedy, top_k 1 and plain rows agree on an
+  // order key and the global maximum logit, and rows with top_p < 1 or
+  // top_k > 1 gather the peer's slice of their own logit row, so every mode
+  // draws exactly what a whole head draws.
   //
-  // The slice is gated, and the gate is off unless the deployment positively
-  // asserts it, because splitting the vocabulary changes what sampling can
-  // still compute. program/control/chat_sampler.loom lines 2 to 5 describe the
-  // fast paths as per-block maxima, an exponential race per block, and a
-  // combine, where the draw depends only on the request seed, the absolute
-  // position and the token ID. That race is associative, so an argmax over the
-  // whole vocabulary equals the maximum of the per-shard argmaxes. Greedy,
-  // top_k == 1 and plain rows (top_k 0, top_p 1) are therefore decomposable
-  // across a vocabulary split, needing only an eight byte combine of a race
-  // value and a token ID a row. Rows with top_p < 1 or top_k > 1 are not: they
-  // run @sampling.categorical_excluding_f32 over the global distribution, and
-  // a per-shard slice cannot reproduce it. @text_request_defaults_v1 defaults
-  // to temperature 1, top_p 1 and top_k 0, which is the plain decomposable
-  // path, so the gate is worth having rather than theoretical.
-  //
-  // A deployment that says nothing gets a whole vocabulary and correct top_p,
-  // never a fast wrong one. Two ways to have both are deliberately left for
-  // later. One: keep the split and let every card additionally compute the
-  // rows it does not own for non-decomposable requests, which costs nothing in
-  // weights because every card already holds the whole matrix, and loses the
-  // speedup only on those requests. Two: distributed selection, which keeps
-  // the speedup for every mode and stays inside the existing exchange extent
-  // rather than gathering whole logit rows. For top_k each shard sends its own
-  // local top-k, so only shards times k candidates cross. For top_p the
-  // denominator is one scalar reduction of each shard's sum of exponentials,
-  // and the nucleus boundary follows from a few rounds of binary search on the
-  // threshold, each round another scalar reduction. Gathering a whole
-  // 200064-lane logit row is not the price of correctness.
+  // inkling.sampling_decomposable chooses residency only: whether this card
+  // holds just its slice of output.weight or the whole matrix. It has to agree
+  // with the package's weights.loom, which reads the same member.
   %decomposable_key = buffer.constant utf8("inkling.sampling_decomposable") : buffer
   func.call @config_i64(%stage, %decomposable_key, %decomposable) : (i32, buffer, i64)
+  // A row with top_p < 1 or top_k > 1 gathers its peer's logit slice through
+  // one slot a resident row, since every live sampled row holds one.
+  %gather_key = buffer.constant utf8("inkling.head_gather_rows") : buffer
+  func.call @config_i64(%stage, %gather_key, %rows) : (i32, buffer, i64)
   %split_head = scalar.cmpi ne, %decomposable, %no_block : i64
-  %head_shards = scf.select %split_head, %shards, %one_block : i64
-  %head_shard = scf.select %split_head, %shard, %no_block : i64
   %vocab_total = scalar.constant 200058 : i64
-  %even_vocab = scalar.divui %vocab_total, %head_shards : i64
-  %spare_vocab = scalar.remui %vocab_total, %head_shards : i64
-  %takes_vocab = scalar.cmpi ult, %head_shard, %spare_vocab : i64
+  %even_vocab = scalar.divui %vocab_total, %shards : i64
+  %spare_vocab = scalar.remui %vocab_total, %shards : i64
+  %takes_vocab = scalar.cmpi ult, %shard, %spare_vocab : i64
   %vocab_spare_here = scf.select %takes_vocab, %one_block, %no_block : i64
   %vocab_count = scalar.addi %even_vocab, %vocab_spare_here : i64
-  %vocab_whole_before = scalar.muli %head_shard, %even_vocab : i64
-  %vocab_spare_before = scalar.minui %head_shard, %spare_vocab : i64
+  %vocab_whole_before = scalar.muli %shard, %even_vocab : i64
+  %vocab_spare_before = scalar.minui %shard, %spare_vocab : i64
   %vocab_first = scalar.addi %vocab_whole_before, %vocab_spare_before : i64
   %vocab_first_key = buffer.constant utf8("inkling.vocab_first") : buffer
   func.call @config_i64(%stage, %vocab_first_key, %vocab_first) : (i32, buffer, i64)
@@ -515,7 +498,7 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   %maximum = scf.for %i = [%c0 to %count step %c1](%previous = %c0_i64 : i64) -> (i64) {
     %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
-    %stage = func.call @declare_stage(%tokens, %spans, %context, %pool, %packet_capacity, %source, %shards, %shard, %decomposable) : (i64, i64, i64, i64, i64, i32, i64, i64, i64) -> (i32)
+    %stage = func.call @declare_stage(%tokens, %spans, %context, %pool, %packet_capacity, %source, %shards, %shard, %decomposable, %rows) : (i64, i64, i64, i64, i64, i32, i64, i64, i64, i64) -> (i32)
     %larger = scalar.maxui %tokens, %previous : i64
     scf.yield %larger : i64
   }
@@ -594,7 +577,27 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   %lane_bytes = scalar.constant 9216 : i64
   %one_region = scalar.muli %packet_capacity, %lane_bytes : i64
   %region_halves = scalar.constant 2 : i64
-  %full_region = scalar.muli %one_region, %region_halves : i64
+  %hidden_region = scalar.muli %one_region, %region_halves : i64
+  // The output head's lanes past both hidden-state halves (program/kernel/
+  // peer_sync.loom, @inkling_peer_head_lanes): 24 bytes a packet row for the
+  // maxima and the race key, then a logit slice of the widest card's
+  // vocabulary, rounded up to eight lanes, for every resident row.
+  %head_key_bytes = scalar.constant 24 : i64
+  %head_keys = scalar.muli %packet_capacity, %head_key_bytes : i64
+  %vocab_lanes = scalar.constant 200058 : i64
+  %shards_less = scalar.subi %shards, %c1_i64 : i64
+  %widest_raw = scalar.addi %vocab_lanes, %shards_less : i64
+  %widest = scalar.divui %widest_raw, %shards : i64
+  %lane_round = scalar.constant 7 : i64
+  %lane_group = scalar.constant 8 : i64
+  %padded_raw = scalar.addi %widest, %lane_round : i64
+  %padded_groups = scalar.divui %padded_raw, %lane_group : i64
+  %padded = scalar.muli %padded_groups, %lane_group : i64
+  %f32_bytes = scalar.constant 4 : i64
+  %slice_bytes = scalar.muli %padded, %f32_bytes : i64
+  %slices = scalar.muli %rows, %slice_bytes : i64
+  %head_region = scalar.addi %head_keys, %slices : i64
+  %full_region = scalar.addi %hidden_region, %head_region : i64
   %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
   %region_alignment = scalar.constant 256 : i64
   %flag_page = scalar.constant 4096 : i64

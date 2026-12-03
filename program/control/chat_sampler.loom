@@ -30,7 +30,7 @@ func.def @chat_tool_open_token() -> (i32) {
 }
 
 // Identity record per selected row (packet identity table): {owner, position}. The owner indexes the 24-byte option table of the packet, the position is the absolute index of the drawn token. Rows at or above the selected count are not live.
-func.def @chat_sample_policy(%row: index, %packet_capacity: index, %epoch: buffer) -> (i1, f32, f32, i32, i32, i64, i64) {
+func.def public @chat_sample_policy(%row: index, %packet_capacity: index, %epoch: buffer) -> (i1, f32, f32, i32, i32, i64, i64) {
   %origin = index.constant 0 : offset
   %header = buffer.view %epoch[%origin] : buffer -> view<3xi32>
   %selected_count = view.load %header[2] : view<3xi32> -> i32
@@ -76,7 +76,7 @@ func.def @chat_sample_policy(%row: index, %packet_capacity: index, %epoch: buffe
 }
 
 // Deterministic: greedy or top_k 1. Fast: deterministic or plain (top_k 0, top_p 1).
-func.def inline @chat_sample_mode(%temperature: f32, %top_p: f32, %top_k: i32) -> (i1, i1) {
+func.def public inline @chat_sample_mode(%temperature: f32, %top_p: f32, %top_k: i32) -> (i1, i1) {
   %c0 = scalar.constant 0.0 : f32
   %c1 = scalar.constant 1.0 : f32
   %zero32 = scalar.constant 0 : i32

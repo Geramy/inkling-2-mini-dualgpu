@@ -103,6 +103,16 @@ config.decl @inkling.packet_capacity : %value: index where [range(%value, 2, 214
 
 config.decl @inkling.spans : %value: index where [range(%value, 1, 2147483647)]
 
+config.decl @inkling.head_gather_rows : %value: index where [range(%value, 1, 2147483647)]
+
+func.decl @chat_sample_policy(%row: index, %packet_capacity: index, %epoch: buffer) -> (i1, f32, f32, i32, i32, i64, i64)
+
+func.decl @chat_sample_mode(%temperature: f32, %top_p: f32, %top_k: i32) -> (i1, i1)
+
+func.decl @sampling_key(%value: f32, %id: i32) -> (i64)
+
+template.decl @sampling.reduce_key(%key: i64, %minimum: i1) -> (i64)
+
 // The tree's own mixer, from lib/vendor/random.loom. Reused rather than
 // reinvented: its contract already states that its arithmetic wraps modulo
 // 2^32, which is what a digest needs and what a hand-rolled multiply would
@@ -614,5 +624,372 @@ kernel.def export("inkling_peer_digest") @inkling_peer_digest() {
 
 command.def public target(@inkling_execution) @inkling_peer_plan() launch(%spans: buffer) {
   kernel.launch @inkling_peer_digest(%spans) : (buffer)
+  command.return
+}
+
+// THE OUTPUT HEAD'S EXCHANGES. Each card projects only its own slice of the
+// vocabulary, so the sampler's per-block results cover that slice alone and the
+// cards agree on a row's result in two rounds, both priced at the 96 reduces'
+// scale of a gate each rather than at a gathered logit row.
+//
+// Maxima, after the stats kernel: the order key of the row's best token and
+// its maximum logit. The key settles greedy and top_k 1 rows, the logit is the
+// shift of the exponential race, which must be the global one for both cards'
+// races to equal the ones a whole head computes. Race, after the draw: the
+// row's best race and its token for plain rows, combined as a sampling key, so
+// ties resolve to the lowest token ID exactly as inkling_sample_rows resolves
+// them. Each global result is written over block zero of the row's partials: a
+// global maximum is at least every local one, so the sampler's own reduce
+// selects it unchanged.
+//
+// Rows with top_p < 1 or top_k > 1 draw over the whole distribution, which no
+// per-card summary can carry, so for those rows alone each card gathers its
+// peer's logit slice in the maxima round. Fast rows never pay for it.
+//
+// Lanes in this card's region, past the two hidden-state halves: sixteen bytes
+// a packet row for the maxima, eight for the race key, then one logit slice a
+// gathered row. Separate lanes because the two rounds are consecutive and a
+// card may be a round ahead of its peer.
+func.def public inline @inkling_peer_head_lanes() -> (offset, offset, offset) {
+  %packet = config.get @inkling.packet_capacity : index
+  %o16 = index.constant 16 : offset
+  %o8 = index.constant 8 : offset
+  %o18432 = index.constant 18432 : offset
+  %maxima = index.scale %packet, %o18432 : index, offset -> offset
+  %maxima_bytes = index.scale %packet, %o16 : index, offset -> offset
+  %race = index.add %maxima, %maxima_bytes : offset
+  %race_bytes = index.scale %packet, %o8 : index, offset -> offset
+  %slices = index.add %race, %race_bytes : offset
+  func.return %maxima, %race, %slices : offset, offset, offset
+}
+
+// One card's vocabulary slice, divided as prepare.loom divides it, and the
+// element stride of a gathered slice: the largest slice rounded up to 8.
+func.def public inline @inkling_peer_vocab_range(%card: index) -> (index, index, index) {
+  %shards = config.get @inkling.shards : index
+  %vocab = index.constant 200058 : index
+  %c1 = index.constant 1 : index
+  %c7 = index.constant 7 : index
+  %c8 = index.constant 8 : index
+  %even = index.div %vocab, %shards : index
+  %spare = index.rem %vocab, %shards : index
+  %takes = index.cmp ult, %card, %spare : index
+  %c0 = index.constant 0 : index
+  %extra = scf.select %takes, %c1, %c0 : index
+  %count = index.add %even, %extra : index
+  %whole_before = index.mul %card, %even : index
+  %spare_before = index.min %card, %spare : index
+  %first = index.add %whole_before, %spare_before : index
+  %shards_less = index.sub %shards, %c1 : index
+  %widest_raw = index.add %vocab, %shards_less : index
+  %widest = index.div %widest_raw, %shards : index
+  %padded = index.add %widest, %c7 : index
+  %eighths = index.div %padded, %c8 : index
+  %stride = index.mul %eighths, %c8 : index
+  func.return %first, %count, %stride : index, index, index
+}
+
+// The row's sampler policy, as inkling_sample_rows reads it.
+func.def public inline @inkling_peer_head_row(%epoch: buffer) -> (index, index, index, i1, i1, i1) {
+  %rows_raw = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows_raw [range(%rows_raw, 1, 16777216)] : index
+  %row_raw = kernel.workgroup.id<x> : index
+  %row = index.assume %row_raw [ge(%row_raw, 0), lt(%row_raw, %rows)] : index
+  %thread = kernel.workitem.id<x> : index
+  %packet = config.get @inkling.packet_capacity : index
+  %live, %temperature, %top_p, %top_k, %excluded, %seed, %position = func.call @chat_sample_policy(%row, %packet, %epoch) : (index, index, buffer) -> (i1, f32, f32, i32, i32, i64, i64)
+  %deterministic, %fast = func.call @chat_sample_mode(%temperature, %top_p, %top_k) : (f32, f32, i32) -> (i1, i1)
+  func.return %rows, %row, %thread, %live, %deterministic, %fast : index, index, index, i1, i1, i1
+}
+
+// Whether a row draws over the whole distribution and has a gather slot.
+func.def public inline @inkling_peer_head_gathers(%row: index, %live: i1, %fast: i1) -> (i1) {
+  %true = scalar.constant true : i1
+  %slow = scalar.xori %fast, %true : i1
+  %live_slow = scalar.andi %live, %slow : i1
+  %gather_rows = config.get @inkling.head_gather_rows : index
+  %fits = index.cmp ult, %row, %gather_rows : index
+  %gathers = scalar.andi %live_slow, %fits : i1
+  func.return %gathers : i1
+}
+
+kernel.def export("inkling_peer_head_publish") @inkling_peer_head_publish(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%logits: buffer, %scratch: buffer, %epoch: buffer, %published: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c127 = index.constant 127 : index
+  %blocks = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %o4 = index.constant 4 : offset
+  %o8 = index.constant 8 : offset
+  %o16 = index.constant 16 : offset
+  %stride_row = index.constant 200064 : index
+  %zero64 = scalar.constant 0 : i64
+  %negative = scalar.constant -inf : f32
+  %false = scalar.constant false : i1
+  %rows, %row, %thread, %live, %deterministic, %fast = func.call @inkling_peer_head_row(%epoch) : (buffer) -> (index, index, index, i1, i1, i1)
+  %n_value = index.mul %rows, %blocks : index
+  %n = index.assume %n_value [range(%n_value, 128, 2147483647)] : index
+  %logit_origin = index.scale %n, %o8 : index, offset -> offset
+  %keys = buffer.view %scratch[%origin] : buffer -> view<[%n]xi64>
+  %partials = buffer.view %scratch[%logit_origin] : buffer -> view<[%n]xf32>
+  %block = index.min %thread, %c127 : index
+  %row_base = index.mul %row, %blocks : index
+  %slot_value = index.add %row_base, %block : index
+  %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+  %is_block = index.cmp ult, %thread, %blocks : index
+  %counted = scalar.andi %live, %fast : i1
+  %use = scalar.andi %is_block, %counted : i1
+  %key_part = view.load %keys[%slot] : view<[%n]xi64> -> i64
+  %logit_part = view.load %partials[%slot] : view<[%n]xf32> -> f32
+  %key_candidate = scf.select %use, %key_part, %zero64 : i64
+  %logit_candidate = scf.select %use, %logit_part, %negative : f32
+  %max_key = template.apply<@sampling.reduce_key>(%key_candidate, %false) : (i64, i1) -> (i64)
+  %max_logit = kernel.workgroup.reduce<maxnumf> %logit_candidate : f32
+  %maxima_origin, %race_origin, %slices_origin = func.call @inkling_peer_head_lanes() : () -> (offset, offset, offset)
+  %row_bytes = index.scale %row, %o16 : index, offset -> offset
+  %key_at = index.add %maxima_origin, %row_bytes : offset
+  %logit_at = index.add %key_at, %o8 : offset
+  %first_lane = index.cmp eq, %thread, %c0 : index
+  scf.if %first_lane {
+    %key_to = buffer.view %published[%key_at] : buffer -> view<1xi64>
+    %logit_to = buffer.view %published[%logit_at] : buffer -> view<1xf32>
+    view.store %max_key, %key_to[0] {cache_scope = system, cache_temporal = writeback} : i64, view<1xi64>
+    view.store %max_logit, %logit_to[0] {cache_scope = system, cache_temporal = writeback} : f32, view<1xf32>
+  }
+  %gathers = func.call @inkling_peer_head_gathers(%row, %live, %fast) : (index, i1, i1) -> (i1)
+  scf.if %gathers {
+    %shard = config.get @inkling.shard : index
+    %first, %count, %stride = func.call @inkling_peer_vocab_range(%shard) : (index) -> (index, index, index)
+    %row_elements = index.mul %row, %stride_row : index
+    %source_base = index.add %row_elements, %first : index
+    %slot_elements = index.mul %row, %stride : index
+    scf.for %column = [%thread to %count step %threads] {
+      %source_element = index.add %source_base, %column : index
+      %source_at = index.scale %source_element, %o4 : index, offset -> offset
+      %from = buffer.view %logits[%source_at] : buffer -> view<1xf32>
+      %slot_element = index.add %slot_elements, %column : index
+      %slot_byte = index.scale %slot_element, %o4 : index, offset -> offset
+      %to_at = index.add %slices_origin, %slot_byte : offset
+      %to = buffer.view %published[%to_at] : buffer -> view<1xf32>
+      %value = view.load %from[0] : view<1xf32> -> f32
+      view.store %value, %to[0] {cache_scope = system, cache_temporal = writeback} : f32, view<1xf32>
+    }
+  }
+  kernel.return
+}
+
+// The global maxima over block zero of the row's partials, and for a gathering
+// row the peer's slice into its logit row. On a poisoned step this card keeps
+// its own result: the hidden state already carries the accumulate's NaN, and a
+// peer that never published would otherwise hand the sampler garbage.
+kernel.def export("inkling_peer_head_combine") @inkling_peer_head_combine(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%logits: buffer, %scratch: buffer, %epoch: buffer, %peer: buffer, %own: buffer, %flags: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %blocks = index.constant 128 : index
+  %threads = index.constant 256 : index
+  %o4 = index.constant 4 : offset
+  %o8 = index.constant 8 : offset
+  %o16 = index.constant 16 : offset
+  %stride_row = index.constant 200064 : index
+  %zero32 = scalar.constant 0 : i32
+  %shard = config.get @inkling.shard : index
+  %shards = config.get @inkling.shards : index
+  %step_word = index.constant 22 : index
+  %verdict_origin = func.call @inkling_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
+  %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
+  %verdict = view.load %verdict_slot[0] : view<1xi32> -> i32
+  %faulted = scalar.cmpi ne, %verdict, %zero32 : i32
+  %rows, %row, %thread, %live, %deterministic, %fast = func.call @inkling_peer_head_row(%epoch) : (buffer) -> (index, index, index, i1, i1, i1)
+  %maxima_origin, %race_origin, %slices_origin = func.call @inkling_peer_head_lanes() : () -> (offset, offset, offset)
+  %first_lane = index.cmp eq, %thread, %c0 : index
+  %counted = scalar.andi %live, %fast : i1
+  %combines = scalar.andi %first_lane, %counted : i1
+  scf.if %combines {
+    %row_bytes = index.scale %row, %o16 : index, offset -> offset
+    %key_at = index.add %maxima_origin, %row_bytes : offset
+    %logit_at = index.add %key_at, %o8 : offset
+    %own_key = buffer.view %own[%key_at] : buffer -> view<1xi64>
+    %own_logit = buffer.view %own[%logit_at] : buffer -> view<1xf32>
+    %peer_key = buffer.view %peer[%key_at] : buffer -> view<1xi64>
+    %peer_logit = buffer.view %peer[%logit_at] : buffer -> view<1xf32>
+    %mine_key = view.load %own_key[0] : view<1xi64> -> i64
+    %mine_logit = view.load %own_logit[0] : view<1xf32> -> f32
+    %theirs_key = view.load<volatile> %peer_key[0] {cache_scope = system, cache_temporal = bypass} : view<1xi64> -> i64
+    %theirs_logit = view.load<volatile> %peer_logit[0] {cache_scope = system, cache_temporal = bypass} : view<1xf32> -> f32
+    %both_key = scalar.maxui %mine_key, %theirs_key : i64
+    %both_logit = scalar.maxnumf %mine_logit, %theirs_logit : f32
+    %key = scf.select %faulted, %mine_key, %both_key : i64
+    %logit = scf.select %faulted, %mine_logit, %both_logit : f32
+    %n_value = index.mul %rows, %blocks : index
+    %n = index.assume %n_value [range(%n_value, 128, 2147483647)] : index
+    %logit_origin = index.scale %n, %o8 : index, offset -> offset
+    %keys = buffer.view %scratch[%origin] : buffer -> view<[%n]xi64>
+    %partials = buffer.view %scratch[%logit_origin] : buffer -> view<[%n]xf32>
+    %slot_value = index.mul %row, %blocks : index
+    %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+    view.store %key, %keys[%slot] : i64, view<[%n]xi64>
+    view.store %logit, %partials[%slot] : f32, view<[%n]xf32>
+  }
+  %gathers = func.call @inkling_peer_head_gathers(%row, %live, %fast) : (index, i1, i1) -> (i1)
+  scf.if %gathers {
+    // Ordinal 1 is the predecessor's region, which at two shards is the peer.
+    %shards_less = index.sub %shards, %c1 : index
+    %behind = index.add %shard, %shards_less : index
+    %peer_card = index.rem %behind, %shards : index
+    %first, %count, %stride = func.call @inkling_peer_vocab_range(%peer_card) : (index) -> (index, index, index)
+    %row_elements = index.mul %row, %stride_row : index
+    %target_base = index.add %row_elements, %first : index
+    %slot_elements = index.mul %row, %stride : index
+    scf.for %column = [%thread to %count step %threads] {
+      %slot_element = index.add %slot_elements, %column : index
+      %slot_byte = index.scale %slot_element, %o4 : index, offset -> offset
+      %from_at = index.add %slices_origin, %slot_byte : offset
+      %from = buffer.view %peer[%from_at] : buffer -> view<1xf32>
+      %target_element = index.add %target_base, %column : index
+      %target_at = index.scale %target_element, %o4 : index, offset -> offset
+      %to = buffer.view %logits[%target_at] : buffer -> view<1xf32>
+      %value = view.load<volatile> %from[0] {cache_scope = system, cache_temporal = bypass} : view<1xf32> -> f32
+      view.store %value, %to[0] : f32, view<1xf32>
+    }
+  }
+  kernel.return
+}
+
+// The row's best race and its token for a plain row, as an order key.
+kernel.def export("inkling_peer_race_publish") @inkling_peer_race_publish(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%scratch: buffer, %epoch: buffer, %published: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c127 = index.constant 127 : index
+  %blocks = index.constant 128 : index
+  %o8 = index.constant 8 : offset
+  %o12 = index.constant 12 : offset
+  %o16 = index.constant 16 : offset
+  %negative = scalar.constant -inf : f32
+  %largest = scalar.constant 2147483647 : i32
+  %true = scalar.constant true : i1
+  %rows, %row, %thread, %live, %deterministic, %fast = func.call @inkling_peer_head_row(%epoch) : (buffer) -> (index, index, index, i1, i1, i1)
+  %random = scalar.xori %deterministic, %true : i1
+  %drawn = scalar.andi %fast, %random : i1
+  %plain = scalar.andi %live, %drawn : i1
+  %n_value = index.mul %rows, %blocks : index
+  %n = index.assume %n_value [range(%n_value, 128, 2147483647)] : index
+  %race_origin_s = index.scale %n, %o12 : index, offset -> offset
+  %token_origin_s = index.scale %n, %o16 : index, offset -> offset
+  %races = buffer.view %scratch[%race_origin_s] : buffer -> view<[%n]xf32>
+  %tokens = buffer.view %scratch[%token_origin_s] : buffer -> view<[%n]xi32>
+  %block = index.min %thread, %c127 : index
+  %row_base = index.mul %row, %blocks : index
+  %slot_value = index.add %row_base, %block : index
+  %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+  %is_block = index.cmp ult, %thread, %blocks : index
+  %use = scalar.andi %is_block, %plain : i1
+  %race_part = view.load %races[%slot] : view<[%n]xf32> -> f32
+  %token_part = view.load %tokens[%slot] : view<[%n]xi32> -> i32
+  %race_candidate = scf.select %use, %race_part, %negative : f32
+  %winning = kernel.workgroup.reduce<maxnumf> %race_candidate : f32
+  %holds = scalar.cmpf oeq, %race_candidate, %winning : f32
+  %owns = scalar.andi %holds, %use : i1
+  %token_candidate = scf.select %owns, %token_part, %largest : i32
+  %token = kernel.workgroup.reduce<minsi> %token_candidate : i32
+  %key = func.call @sampling_key(%winning, %token) : (f32, i32) -> (i64)
+  %maxima_origin, %race_lane, %slices_origin = func.call @inkling_peer_head_lanes() : () -> (offset, offset, offset)
+  %row_bytes = index.scale %row, %o8 : index, offset -> offset
+  %key_at = index.add %race_lane, %row_bytes : offset
+  %first_lane = index.cmp eq, %thread, %c0 : index
+  scf.if %first_lane {
+    %key_to = buffer.view %published[%key_at] : buffer -> view<1xi64>
+    view.store %key, %key_to[0] {cache_scope = system, cache_temporal = writeback} : i64, view<1xi64>
+  }
+  kernel.return
+}
+
+// The global race over block zero of a plain row's partials. The key is the
+// inverse of @sampling_key: the high word is the race's order-preserving bits,
+// the low word the one's complement of the token.
+kernel.def export("inkling_peer_race_combine") @inkling_peer_race_combine(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%scratch: buffer, %epoch: buffer, %peer: buffer, %own: buffer, %flags: buffer) {
+  %c0 = index.constant 0 : index
+  %blocks = index.constant 128 : index
+  %o8 = index.constant 8 : offset
+  %o12 = index.constant 12 : offset
+  %o16 = index.constant 16 : offset
+  %zero32 = scalar.constant 0 : i32
+  %all_bits = scalar.constant -1 : i32
+  %sign = scalar.constant -2147483648 : i32
+  %shift = scalar.constant 32 : i64
+  %true = scalar.constant true : i1
+  %shard = config.get @inkling.shard : index
+  %step_word = index.constant 22 : index
+  %verdict_origin = func.call @inkling_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
+  %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
+  %verdict = view.load %verdict_slot[0] : view<1xi32> -> i32
+  %faulted = scalar.cmpi ne, %verdict, %zero32 : i32
+  %rows, %row, %thread, %live, %deterministic, %fast = func.call @inkling_peer_head_row(%epoch) : (buffer) -> (index, index, index, i1, i1, i1)
+  %random = scalar.xori %deterministic, %true : i1
+  %drawn = scalar.andi %fast, %random : i1
+  %plain = scalar.andi %live, %drawn : i1
+  %first_lane = index.cmp eq, %thread, %c0 : index
+  %combines = scalar.andi %first_lane, %plain : i1
+  scf.if %combines {
+    %maxima_origin, %race_lane, %slices_origin = func.call @inkling_peer_head_lanes() : () -> (offset, offset, offset)
+    %row_bytes = index.scale %row, %o8 : index, offset -> offset
+    %key_at = index.add %race_lane, %row_bytes : offset
+    %own_key = buffer.view %own[%key_at] : buffer -> view<1xi64>
+    %peer_key = buffer.view %peer[%key_at] : buffer -> view<1xi64>
+    %mine = view.load %own_key[0] : view<1xi64> -> i64
+    %theirs = view.load<volatile> %peer_key[0] {cache_scope = system, cache_temporal = bypass} : view<1xi64> -> i64
+    %both = scalar.maxui %mine, %theirs : i64
+    %key = scf.select %faulted, %mine, %both : i64
+    %high64 = scalar.shrui %key, %shift : i64
+    %ordered = scalar.trunci %high64 : i64 to i32
+    %inverse = scalar.trunci %key : i64 to i32
+    %token = scalar.xori %inverse, %all_bits : i32
+    %was_negative = scalar.cmpi sge, %ordered, %zero32 : i32
+    %flip = scf.select %was_negative, %all_bits, %sign : i32
+    %bits = scalar.xori %ordered, %flip : i32
+    %race = scalar.bitcast %bits : i32 to f32
+    %n_value = index.mul %rows, %blocks : index
+    %n = index.assume %n_value [range(%n_value, 128, 2147483647)] : index
+    %race_origin_s = index.scale %n, %o12 : index, offset -> offset
+    %token_origin_s = index.scale %n, %o16 : index, offset -> offset
+    %races = buffer.view %scratch[%race_origin_s] : buffer -> view<[%n]xf32>
+    %tokens = buffer.view %scratch[%token_origin_s] : buffer -> view<[%n]xi32>
+    %slot_value = index.mul %row, %blocks : index
+    %slot = index.assume %slot_value [ge(%slot_value, 0), lt(%slot_value, %n)] : index
+    view.store %race, %races[%slot] : f32, view<[%n]xf32>
+    view.store %token, %tokens[%slot] : i32, view<[%n]xi32>
+  }
+  kernel.return
+}
+
+command.def public target(@inkling_execution) @inkling_peer_head_maxima(%rows: index) launch(%logits: buffer, %scratch: buffer, %epoch: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
+  %publish_exchange = index.constant 4 : index
+  kernel.launch @inkling_peer_head_publish[%rows](%logits, %scratch, %epoch, %peer_out) : [index](buffer, buffer, buffer, buffer)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  kernel.launch @inkling_peer_head_combine[%rows](%logits, %scratch, %epoch, %peer_in, %peer_out, %flags) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public target(@inkling_execution) @inkling_peer_head_race(%rows: index) launch(%scratch: buffer, %epoch: buffer, %peer_out: buffer, %peer_in: buffer, %flags: buffer, %spans: buffer) {
+  %publish_exchange = index.constant 4 : index
+  kernel.launch @inkling_peer_race_publish[%rows](%scratch, %epoch, %peer_out) : [index](buffer, buffer, buffer)
+  kernel.launch @inkling_peer_gate[%publish_exchange](%publish_exchange, %flags, %spans) : [index](index, buffer, buffer)
+  kernel.launch @inkling_peer_race_combine[%rows](%scratch, %epoch, %peer_in, %peer_out, %flags) : [index](buffer, buffer, buffer, buffer, buffer)
   command.return
 }
