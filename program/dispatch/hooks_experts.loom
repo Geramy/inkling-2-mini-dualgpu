@@ -52,6 +52,8 @@ kernel.decl @inkling_router_decode() launch(%n: index, %tile: index, %logits: bu
 
 kernel.decl @inkling_router_logits(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
 
+kernel.decl @inkling_router_logits_wide(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
+
 kernel.decl @inkling_router_select(%n: index) launch(%n: index, %logits: buffer, %bias: buffer, %ids: buffer, %wts: buffer)
 
 config.decl @inkling.dense_type : %value: index where [range(%value, 0, 1)]
@@ -65,6 +67,19 @@ func.decl pure @inkling_expert_wtype(%layer: index) -> (index)
 target.decl @inkling_rdna3
 
 target.decl @inkling_rdna4
+
+// Smallest packet routed through @inkling_router_logits_wide.
+template.decl @inkling.tune.router.wide_tokens() -> (index)
+
+template.def<@inkling.tune.router.wide_tokens> target(@inkling_rdna3) @inkling_router_wide_tokens_gfx11() -> (index) {
+  %value = index.constant 48 : index
+  template.return %value : index
+}
+
+template.def<@inkling.tune.router.wide_tokens> target(@inkling_rdna4) @inkling_router_wide_tokens_gfx12() -> (index) {
+  %value = index.constant 48 : index
+  template.return %value : index
+}
 
 // Subgroup size of the decode down kernel (docs/OPT_W64.md).
 template.decl @inkling.tune.experts.down_wave() -> (index)
@@ -85,7 +100,13 @@ command.def public target(@inkling_execution) @inkling_hook_router(%layer: index
   %wb2 = command.parameter.base %w1 : view<294912xf32> -> buffer
   %w3 = command.parameter %parameters, "blk.{}.exp_probs_b.bias"[%layer] : view<128xf32>
   %wb4 = command.parameter.base %w3 : view<128xf32> -> buffer
+  %wide_tokens = template.apply<@inkling.tune.router.wide_tokens>() : () -> (index)
+  %wide = index.cmp uge, %cap, %wide_tokens : index
+  scf.if %wide {
+  kernel.launch @inkling_router_logits_wide[%cap](%cap, %xn, %wb2, %small, %gate) : [index](index, buffer, buffer, buffer, buffer)
+  } else {
   kernel.launch @inkling_router_logits[%cap](%cap, %xn, %wb2, %small, %gate) : [index](index, buffer, buffer, buffer, buffer)
+  }
   command.return
 }
 

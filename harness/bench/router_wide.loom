@@ -1,0 +1,48 @@
+// The wide-packet router kernel against the one it replaces: identical logits and identical packed f16 activations, bit for bit, at a ragged token count; and both timed at a prefill pass.
+// loom-test RESULT.loombc --device=amdgpu://ORDINAL --config-file=harness/bench/config/tp2_decode.json
+
+kernel.decl @inkling_router_logits(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
+
+kernel.decl @inkling_router_logits_wide(%n: index) launch(%n: index, %x: buffer, %rw: buffer, %logits: buffer, %x16: buffer)
+
+check.case public @router_wide_bits_case {
+  %n = check.literal value(203) : index
+  %seed = check.param.seed base(9440) count(1) : i64
+  %x = check.generate.random.uniform seed(%seed) range(-4.0 to 4.0) : tensor<467712xf32>
+  %rw = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<294912xf32>
+  %old_logits = check.generate.fill value(0.0) : tensor<25984xf32>
+  %new_logits = check.generate.fill value(1.0) : tensor<25984xf32>
+  %old_x16 = check.generate.fill value(0.0) : tensor<467712xf16>
+  %new_x16 = check.generate.fill value(1.0) : tensor<467712xf16>
+  kernel.launch @inkling_router_logits[%n](%n, %x, %rw, %old_logits, %old_x16) : [index](index, tensor<467712xf32>, tensor<294912xf32>, tensor<25984xf32>, tensor<467712xf16>)
+  kernel.launch @inkling_router_logits_wide[%n](%n, %x, %rw, %new_logits, %new_x16) : [index](index, tensor<467712xf32>, tensor<294912xf32>, tensor<25984xf32>, tensor<467712xf16>)
+  check.expect.bitwise actual(%new_logits) expected(%old_logits) : tensor<25984xf32>
+  check.expect.bitwise actual(%new_x16) expected(%old_x16) : tensor<467712xf16>
+  check.return
+}
+
+check.case public @router_wide_case {
+  %n = check.param.choice values([2048]) name("n") : index
+  %seed = check.param.seed base(9441) count(1) : i64
+  %x = check.generate.random.uniform seed(%seed) range(-4.0 to 4.0) : tensor<4718592xf32>
+  %rw = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<294912xf32>
+  %logits = check.generate.fill value(0.0) : tensor<262144xf32>
+  %x16 = check.generate.fill value(0.0) : tensor<4718592xf16>
+  kernel.launch @inkling_router_logits_wide[%n](%n, %x, %rw, %logits, %x16) : [index](index, tensor<4718592xf32>, tensor<294912xf32>, tensor<262144xf32>, tensor<4718592xf16>)
+  check.return
+}
+
+check.benchmark<@router_wide_case> @router_logits_wide_n2048
+
+check.case public @router_narrow_case {
+  %n = check.param.choice values([2048]) name("n") : index
+  %seed = check.param.seed base(9441) count(1) : i64
+  %x = check.generate.random.uniform seed(%seed) range(-4.0 to 4.0) : tensor<4718592xf32>
+  %rw = check.generate.random.uniform seed(%seed) range(-1.0 to 1.0) : tensor<294912xf32>
+  %logits = check.generate.fill value(0.0) : tensor<262144xf32>
+  %x16 = check.generate.fill value(0.0) : tensor<4718592xf16>
+  kernel.launch @inkling_router_logits[%n](%n, %x, %rw, %logits, %x16) : [index](index, tensor<4718592xf32>, tensor<294912xf32>, tensor<262144xf32>, tensor<4718592xf16>)
+  check.return
+}
+
+check.benchmark<@router_narrow_case> @router_logits_narrow_n2048
