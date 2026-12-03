@@ -134,24 +134,24 @@ expects this repository at `~/inkling-loom-serve-2gpu`.
 ### On and off
 
 ```bash
-systemctl --user start loom-serve-a loom-router
+systemctl --user start loom-serve-a loom-serve-b loom-router
 systemctl --user stop  loom-router loom-serve-a loom-serve-b
 systemctl --user is-active loom-serve-a loom-serve-b loom-router
 curl -s http://10.6.132.151:8000/router/status
 tail -f ~/tp/service-a/loom-serve.log ~/tp/service-b/loom-serve.log
 ```
 
-Replica A and the router are enabled at boot (`systemctl --user enable
-loom-serve-a loom-router`; linger is on for `gloveles`). The replica units restart
+Both replicas and the router are enabled at boot (`systemctl --user enable
+loom-serve-a loom-serve-b loom-router`; linger is on for `gloveles`). The replica units restart
 on failure at most three times in fifteen minutes, one minute apart. Benchmarks
 on cards 0 and 3 take `~/gpu-pair03.lock`, stop `loom-router loom-serve-a`, and
 start them again when done.
 
-Cards 1 (`03:00.0`) and 2 (`c3:00.0`) are out of service: card 1 left the bus
-twice on 2026-12-03, once with no load, and card 2 reported uncorrectable VRAM
-ECC errors. Start only replica A and the router until both are checked; the
-router sets an unreachable replica aside. The host boots with `amdgpu.runpm=0`
-because card 3 once failed to resume from runtime power-down.
+Both replicas are enabled. Card 1 (`03:00.0`) left the bus twice on 2026-12-03,
+once with no load, and card 2 (`c3:00.0`) once reported uncorrectable VRAM ECC
+errors, so replica B is the one most likely to drop; the router sets an
+unreachable replica aside and the unit restarts it. The host boots with
+`amdgpu.runpm=0` because card 3 once failed to resume from runtime power-down.
 
 Parked conversations stay in host memory up to 35% of the host's 498 GiB per
 replica (`spill_ram_percent: 35`), and older ones go to `~/tp/service-<replica>/spill`
