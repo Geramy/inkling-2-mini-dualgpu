@@ -123,7 +123,7 @@ cards, behind a router.
 | replica B | `loom-serve-b.service`, cards 1 and 2, `127.0.0.1:8002`, config `~/tp/service-b/` |
 | router | `loom-router.service`, `harness/router.py`, `0.0.0.0:8000`, log `~/tp/router.log` |
 | models | `tp0` and `tp1` on both replicas; clients name `tp0` |
-| geometry | `shards: 2`, `context_capacity: 262144`, `rows: 8`, `pending_requests: 128`, `checkpoint_capacity: 20`, store pools `44gib` |
+| geometry | `shards: 2`, `context_capacity: 262144`, `rows: 8`, `pending_requests: 128`, `checkpoint_capacity: 64`, `spill_ram_percent: 35`, store pools `44gib` |
 | sources | `deploy/gfx1100/` |
 
 `bash deploy/gfx1100/install.sh` substitutes `%h` in the JSON documents (the units
@@ -153,13 +153,12 @@ ECC errors. Start only replica A and the router until both are checked; the
 router sets an unreachable replica aside. The host boots with `amdgpu.runpm=0`
 because card 3 once failed to resume from runtime power-down.
 
-A full-length checkpoint holds about 8.3 GiB of host memory across the two
-shards, so `checkpoint_capacity: 20` keeps a replica's parked conversations near
-35% of the host's 498 GiB.
-
-Two-card checkpoints work from host memory only. Do not set `spill_directory` on
-a replica: waking a two-card checkpoint from disk page-faults the device
-(bd-vz7.18).
+Parked conversations stay in host memory up to 35% of the host's 498 GiB per
+replica (`spill_ram_percent: 35`), and older ones go to `~/tp/service-<replica>/spill`
+oldest first. A full-length checkpoint is about 8.3 GiB across the two shards.
+Spilling a two-card checkpoint needs a loom-serve with the hrx-system change
+"Keep spill file I/O off the serialized owner of a ring"; earlier builds
+page-fault the device when they wake one from disk.
 
 ### The router
 

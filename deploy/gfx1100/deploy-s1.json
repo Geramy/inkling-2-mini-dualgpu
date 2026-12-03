@@ -12,7 +12,9 @@
     "context_capacity": 262144,
     "rows": 8,
     "pending_requests": 128,
-    "checkpoint_capacity": 20,
+    "checkpoint_capacity": 64,
+    "spill_directory": "%h/tp/service-%r/spill",
+    "spill_ram_percent": 35,
     "nonspecial_tokens": [
       "<|message_user|>",
       "<|message_model|>",

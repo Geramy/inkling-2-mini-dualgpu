@@ -6,10 +6,10 @@ UNITS=$HOME/.config/systemd/user
 
 for replica in a b; do
   dir=$HOME/tp/service-$replica
-  mkdir -p "$dir"
+  mkdir -p "$dir" "$dir/spill"
   cp "$H/devices-$replica.json" "$dir/devices.json"
   for shard in 0 1; do
-    sed "s#%h#$HOME#g" "$H/deploy-s$shard.json" > "$dir/deploy-s$shard.json"
+    sed "s#%h#$HOME#g; s#%r#$replica#g" "$H/deploy-s$shard.json" > "$dir/deploy-s$shard.json"
   done
 done
 
