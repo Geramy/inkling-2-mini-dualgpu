@@ -121,8 +121,8 @@ cards, behind a router.
 |---|---|
 | replica A | `loom-serve-a.service`, cards 0 and 3, `127.0.0.1:8001`, config `~/tp/service-a/` |
 | replica B | `loom-serve-b.service`, cards 1 and 2, `127.0.0.1:8002`, config `~/tp/service-b/` |
-| router | `loom-router.service`, `harness/router.py`, `0.0.0.0:8000`, log `~/tp/router.log` |
-| models | `tp0` and `tp1` on both replicas; clients name `tp0` |
+| router | `loom-router.service`, `~/tp/loom-router --config=~/tp/router.json`, `0.0.0.0:8000`, log `~/tp/router.log` |
+| models | `inkling-2-mini` (shard 0) and `inkling-2-mini-shard1` on both replicas; clients name `inkling-2-mini` |
 | geometry | `shards: 2`, `context_capacity: 262144`, `rows: 8`, `pending_requests: 128`, `checkpoint_capacity: 64`, `spill_ram_percent: 35`, store pools `44gib` |
 | sources | `deploy/gfx1100/` |
 
@@ -162,26 +162,32 @@ page-fault the device when they wake one from disk.
 
 ### The router
 
-New conversations go to the replica with the lower load. A returning conversation
-goes back to the replica that served it, unless that replica is busier than the
-other by more than `--max-skew` requests and the conversation is shorter than
-`--reprefill-tokens`, in which case recomputing elsewhere is cheaper than
-waiting. A replica that fails or answers 5xx is set aside for a cool-off and the
-request is retried once on the other. `/router/status` reports each replica's
-in-flight count, health and request counts. With replica A alone running, 64
-users through the router passed both turns (2026-12-03); the 8 requests first
-sent to the stopped replica B were refused and retried on A without a client
-error. Failover between two live replicas has not been tested.
+`loom-router` is the hrx-system tool next to `loom-serve`
+(`loom/src/loom/tools/loom-router`, built into `~/tp/loom-router`). Its only flag
+is `--config`; `deploy/gfx1100/router.json`, installed as `~/tp/router.json`,
+lists the two replicas and the models each serves.
+
+It probes each replica's `/v1/status` every second and places by what the
+replica reports (queued, active and held requests, model readiness), divided by
+the instance `weight`. A new conversation goes to the least loaded replica that
+serves its model; a returning one goes back to the replica that served it unless
+that replica is busier than the other by more than `max_skew` and the
+conversation is shorter than `reprefill_tokens`. Requests naming `X-Loom-Session`
+or `X-Loom-Checkpoint`, and checkpoint controls, go only to the replica that holds
+them. A refusal (429, 503) falls through to the next replica; a failure or an
+unreachable replica is set aside for `cooloff_ms`. `/router/status` reports each
+instance's probe, load and counters. The router takes one request per client
+connection.
 
 ### Requests
 
-Requests must name the model `tp0`; the exchange runs across both shards of the
+Requests must name the model `inkling-2-mini`; the exchange runs across both shards of the
 replica from there.
 
 ```bash
 curl -s http://10.6.132.151:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"tp0","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":60,"temperature":0}'
+  -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":60,"temperature":0}'
 ```
 
 A cold replica compiles its program on the first request and holds the requests

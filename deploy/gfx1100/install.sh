@@ -13,6 +13,8 @@ for replica in a b; do
   done
 done
 
+cp "$H/router.json" "$HOME/tp/router.json"
+
 mkdir -p "$UNITS"
 cp "$H"/loom-serve-a.service "$H"/loom-serve-b.service "$H"/loom-router.service "$UNITS/"
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemctl --user daemon-reload

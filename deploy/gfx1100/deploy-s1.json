@@ -1,5 +1,5 @@
 {
-  "name": "tp1",
+  "name": "inkling-2-mini-shard1",
   "device": "gpu1",
   "pool": "store.1",
   "ring_pool": "ring.1",
