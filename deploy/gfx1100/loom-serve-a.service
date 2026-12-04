@@ -9,6 +9,7 @@ WorkingDirectory=%h/tp
 ExecStart=%h/tp/loom-serve --devices=%h/tp/service-a/devices.json --model=%h/tp/service-a/deploy-s0.json --model=%h/tp/service-a/deploy-s1.json --connections=256 --held_requests=128 --listen=127.0.0.1:8001
 Restart=on-failure
 RestartSec=60
+TimeoutStopSec=600
 StandardOutput=append:%h/tp/service-a/loom-serve.log
 StandardError=append:%h/tp/service-a/loom-serve.log
 LimitMEMLOCK=infinity
