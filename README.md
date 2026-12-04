@@ -1,114 +1,90 @@
 # Inkling-2-Mini, tensor-parallel across two AMD GPUs
 
-A tensor-parallel split of the Inkling-2-Mini Loom program across two AMD cards,
-served by `loom-serve` from the hrx-system stack. It runs on two hosts:
+The Inkling-2-Mini Loom program split across two AMD GPUs and served by
+`loom-serve` from hrx-system. The forward pass is Loom source shipped with the
+model, so the split lives in its kernels and dispatch.
 
-- **R9700:** Radeon AI PRO R9700 cards (gfx1201).
-- **W7900:** four Radeon Pro W7900 cards (gfx1100). This host serves two
-  replicas, each a two-card ring, behind `loom-router`.
+## Performance
 
-The model's forward pass is Loom source shipped with the model, not compiled
-code. The split is therefore implemented by editing those kernels and the
-dispatch that drives them.
+Decode tok/s across all streams, and prefill.
+
+| GPU | cards | 1 stream | 4 streams | 8 streams | prefill |
+|---|---|---|---|---|---|
+| Radeon Pro W7900 (gfx1100) | 1 | 101.1 | 209.9 | 286.7 | 3,252 pps |
+| Radeon Pro W7900 (gfx1100) | 2 | 125.0 | 312.8 | 461.5 | 5,332 pps |
+| Radeon AI PRO R9700 (gfx1201) | 2 | 113.7 | 300.5 | — | 6,733 pps |
+
+The W7900 two-card row is the current program. The other rows were measured on
+earlier programs and not repeated.
+
+## How it works
+
+Each card holds half the attention heads, half the expert channels and half the
+output head. Twice per layer, the cards exchange bf16 partial sums: 96 exchanges
+per forward pass.
+
+loom-serve passes the ring to the program as `loom.shards`, `loom.shard` and
+`loom.sampling_decomposable`.
+
+Serving adds:
+
+- **Router:** `loom-router` in front of several loom-serve replicas.
+- **Separate pools:** a model pool and a separate fixed K/V pool per card.
+- **K/V parking:** idle conversations are parked oldest-first to RAM and then
+  disk, and restored when they return.
+- **Restarts:** conversations survive a restart of the service.
+
+`docs/SERVICE.md` has the configuration and commands.
+
+## Getting loom-serve and loom-router
+
+Both tools come from hrx-system. The features above are pull requests against
+[ROCm/hrx-system](https://github.com/ROCm/hrx-system), and each PR's branch is
+in the fork [Geramy/hrx-system](https://github.com/Geramy/hrx-system).
+
+Build from `loom-serve-kv-pools-parking`, the top of the stack. It carries every
+loom-serve change below. Then add the `loom-router` branch for the router.
+
+| PR | branch on Geramy/hrx-system | adds |
+|---|---|---|
+| #3577, #3579, #3578, #3580 | `amd-peer-atomics` → `text-shard-ring` | the tensor-parallel ring |
+| #3603 | `loom-serve-ring-packet-agreement` | cards seat the same rows each step |
+| #3604 | `loom-serve-ring-uncached-pools` | uncached ring pools |
+| #3605 | `loom-serve-kv-spill` | K/V spill to RAM and disk |
+| #3606 | `loom-serve-nonspecial-tokens` | chat markers in decoded text |
+| #3607 | `loom-serve-ring-checkpoints` | checkpoints across both cards |
+| #3608, #3609 | `loom-serve-kv-eviction`, `loom-serve-spill-io-off-owner` | parking policy, spill I/O off the ring thread |
+| #3613 | `loom-serve-kv-pools-parking` | separate pools, parking, restart restore |
+| #3612 | `loom-router` | `loom-router` |
+
+```bash
+git clone -b loom-serve-kv-pools-parking https://github.com/Geramy/hrx-system
+cd hrx-system
+bazelisk build --linkopt=-fuse-ld=lld --host_linkopt=-fuse-ld=lld \
+  //loom/src/loom/tools/loom-serve:loom-serve
+git fetch origin loom-router && git checkout FETCH_HEAD
+bazelisk build --linkopt=-fuse-ld=lld --host_linkopt=-fuse-ld=lld \
+  //loom/src/loom/tools/loom-router:loom-router
+```
+
+Copy both binaries to `~/tp/`. Then install the deployment with
+`bash deploy/gfx1100/install.sh` for W7900, or `deploy/gfx1201/install.sh` for
+R9700.
 
 ## Layout
 
-    program/        the tensor-parallel program. This is the source of record.
-    package/        the rest of the served package (weights.loom, model.json, ...).
-    harness/        probes, correctness and K/V tests, benchmarks, the scope checker.
-    deploy/gfx1100/ the W7900 host: two replicas, loom-router, systemd units.
-    deploy/gfx1201/ the R9700 host: two replicas, loom-router, systemd units.
-    docs/           SERVICE.md (start, stop, configure), HANDOFF.md, measurements.
+    program/   the tensor-parallel program (source of record)
+    package/   weights.loom, model.json and the rest of the served package
+    deploy/    per-GPU device, deployment, router and systemd files
+    harness/   correctness and K/V tests, benchmarks, scope checker
+    docs/      SERVICE.md, HANDOFF.md, measurements
 
-The single-card program the split was derived from is on the `upstream` branch:
-
-    git diff upstream main -- program
-
-Two files are new: `kernel/peer_sync.loom`, the cross-card exchange, and
-`kernel/weight_slice.loom`, the per-card weight residency slice.
-
-## What the split does
-
-Each card owns half the attention heads, half the expert channels and half the
-output head. The two cards exchange partial sums twice per layer visit, which
-is 96 exchanges per forward pass over 48 visits.
-
-Each card pushes its bf16 partial into its peer's uncached exchange region. The
-cards then agree on the step through system-scope counters, and both reduce
-identical inputs.
-
-The sampling head is split too: each card scores half the vocabulary, and the
-cards exchange the result for every sampling mode.
-
-loom-serve publishes the ring's options to the program as `loom.shards`,
-`loom.shard` and `loom.sampling_decomposable`. The program and `weights.loom`
-read those names.
-
-## Serving
-
-`docs/SERVICE.md` has the commands and the full configuration. In brief, on the
-W7900 host:
-
-- **Endpoint:** clients call `http://<host>:8000/v1/chat/completions` with model
-  `inkling-2-mini`. Streaming (`"stream": true`, server-sent events) works
-  through the router.
-- **Router:** `loom-router`, configured by `deploy/gfx1100/router.json`, probes
-  each replica's `/v1/status` and places requests by reported load and by
-  model. It keeps sessions and checkpoints on the replica that holds them.
-- **Context:** 262,144 tokens, 8 rows per replica, and up to 128 queued
-  requests. Requests beyond capacity wait; they do not fail.
-- **Memory:** each card has a 12 GiB model pool for weights and workspace, and
-  a separate 30 GiB fixed pool (`state_pool`) for K/V. Neither pool can take
-  memory from the other.
-- **K/V parking:** when the K/V pool is full, the oldest idle conversation is
-  parked to host RAM (`spill_ram_bytes`, 40 GB per deployment). Past that, the
-  oldest parked conversations go to disk (`spill_directory`,
-  `spill_disk_percent` or `spill_disk_bytes`, and `spill_file_prefix`). A
-  returning conversation, named or not, is restored rather than recomputed,
-  and so is the prompt it shares with an earlier one.
-- **Restarts:** a clean stop writes every idle conversation to disk, and the
-  next start restores them.
-
-These serving features are in hrx-system pull requests against ROCm/hrx-system:
-
-| PRs | What they add |
-|---|---|
-| #3577, #3579, #3578, #3580 | the tensor-parallel ring |
-| #3603 to #3609 | ring agreement, uncached ring pools, disk spill, nonspecial tokens, ring checkpoints, spill I/O |
-| #3613 | separate model and K/V pools, parking, restart restore |
-| #3612 | `loom-router` |
-
-## Measured, correctness-gated
-
-Two-card absolutes, one ring of two cards:
-
-| cards | decode 1 stream | decode 2 streams | decode 4 streams | decode 8 streams | prefill | program |
-|---|---|---|---|---|---|---|
-| 2× Radeon Pro W7900 (gfx1100) | 125.0 tok/s | 195.8 tok/s | 312.8 tok/s | 461.5 tok/s | 5,332 pps | `main`, 2026-12-03 |
-| 2× Radeon AI PRO R9700 (gfx1201) | 113.7 tok/s | 185.3 tok/s | 300.5 tok/s | not measured | 6,733 pps | an earlier program |
-
-**Correctness and K/V** (W7900):
-
-| test | result |
-|---|---|
-| 64 concurrent users through the router, both replicas, second turn resent without reasoning text | 64/64 correct on both turns, none answered with another user's number, none failed; 291,645 of 297,878 second-turn tokens restored from parked K/V |
-| 8 users with prompts of 50k to 256k tokens at a 262,144-token context | 8/8 correct on both turns |
-| 16 conversations parked to disk, service stopped and restarted, then all returned | 16/16 correct, 250,878 of 251,166 tokens restored, none recomputed |
-
-Every speed figure is gated on six fixed prompts whose answers must be
-byte-identical to the reference. `harness/kvtest.py` plants a distinct number in
-each user's context and checks that every user gets back its own.
+`git diff upstream main -- program` shows the split against the single-card
+program.
 
 ## Known limits
 
-- **W7900 host resets.** The W7900 host has hard-reset during and between
-  workloads; the reset reason is a data fabric sync flood. Cards 1 and 2 have
-  also left the PCIe bus. A bug report is filed with AMD, and the host boots
-  with `amdgpu.runpm=0`.
-- **Ring failure.** When one shard of a ring fails, its peers stop at their
-  next turn. A pass a peer had already submitted still runs on a poisoned step.
-- **Interrupted generation.** Generation still running when the service stops
+- **Speed target:** about 570 tok/s at 8 streams and 7,800 pps on two cards,
+  which is 80% of the derived ceiling (`docs/CEILING.md`). Not yet reached.
+- **Interrupted generation:** generation still running when the service stops
   is lost. Idle conversations are kept.
-- **Speed target not reached.** The target is 80% of the measured bandwidth and
-  compute ceiling, about 570 tok/s at 8 streams and 7,800 pps, both derived from
-  that ceiling. See `docs/CEILING.md`.
