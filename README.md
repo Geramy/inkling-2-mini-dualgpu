@@ -80,28 +80,20 @@ These serving features are in hrx-system pull requests against ROCm/hrx-system:
 
 ## Measured, correctness-gated
 
-All figures are two-card absolutes on the W7900 host, measured on 2026-12-03 on
-cards 0 and 3 with the program on `main`.
+Two-card absolutes, one ring of two cards:
 
-**Speed:**
+| cards | decode 1 stream | decode 2 streams | decode 4 streams | decode 8 streams | prefill | program |
+|---|---|---|---|---|---|---|
+| 2× Radeon Pro W7900 (gfx1100) | 125.0 tok/s | 195.8 tok/s | 312.8 tok/s | 461.5 tok/s | 5,332 pps | `main`, 2026-12-03 |
+| 2× Radeon AI PRO R9700 (gfx1201) | 113.7 tok/s | 185.3 tok/s | 300.5 tok/s | not measured | 6,733 pps | an earlier program |
 
-| | |
-|---|---|
-| decode, 8 streams | 461.5 tok/s |
-| decode, 1 stream | 125.0 tok/s |
-| prefill | 5,332 pps |
-
-**Correctness and K/V:**
+**Correctness and K/V** (W7900):
 
 | test | result |
 |---|---|
 | 64 concurrent users through the router, both replicas, second turn resent without reasoning text | 64/64 correct on both turns, none answered with another user's number, none failed; 291,645 of 297,878 second-turn tokens restored from parked K/V |
 | 8 users with prompts of 50k to 256k tokens at a 262,144-token context | 8/8 correct on both turns |
 | 16 conversations parked to disk, service stopped and restarted, then all returned | 16/16 correct, 250,878 of 251,166 tokens restored, none recomputed |
-
-On the R9700 pair, an earlier program measured 6,733 pps prefill and 113.7 tok/s
-at 1 stream, with 12.3 GiB of resident weights per card. It has not been
-re-measured with the current program.
 
 Every speed figure is gated on six fixed prompts whose answers must be
 byte-identical to the reference. `harness/kvtest.py` plants a distinct number in
