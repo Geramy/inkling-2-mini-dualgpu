@@ -21,11 +21,13 @@ behind `loom-router` on port 8000. Clients name the model `inkling-2-mini`.
 | binaries | `~/tp/loom-serve`, `~/tp/loom-router`, built from hrx-system `tp/r9700-merged` |
 | persistence | all three enabled at boot, `Linger=yes` |
 
-`tp/r9700-merged` on the host is the fork's `loom-serve-spill-io-off-owner` (the
-top of the PR stack, which carries every PR from "Qualify system-scope atomics"
-up) with `loom-router` and `loom-serve-tool-args-object` merged in.
-`loom-serve-tool-call-type-default` and `loom-serve-tool-name-from-call-id`
-conflict with that merge in `chat.c` and `tool_policy_test.py` and are not in it.
+`tp/r9700-merged` (pushed to the fork as a branch) is the fork's
+`loom-serve-spill-io-off-owner` (the top of the PR stack, which carries every PR
+from "Qualify system-scope atomics" up) with `loom-router`,
+`loom-serve-tool-args-object`, `loom-serve-fork-slot-docs`,
+`loomc-static-analysis-tool`, `loom-serve-tool-call-type-default` and
+`loom-serve-tool-name-from-call-id` merged in. The last two conflict in `chat.c`
+and `tool_policy_test.py`; the merge keeps both sides.
 
 The spill RAM budget is 10 percent rather than the W7900's 35 because this host
 is a container capped at 64 GiB; two replicas at 35 percent would park 70 percent
@@ -266,12 +268,17 @@ the `X-Loom-Model` header and a retry on 503 `model control queue is full`.
 One truncated spill file failed exactly one resume (15 of 16 succeeded) and every
 checkpoint could still be released.
 
-Not working yet on a two-card pair: a resume is refused with `checkpoint is not
-pinned`, because checkpoint calls reach one shard while the request is mirrored to
-both, and parking one shard while its peer carries on is unsafe. Ring-wide
-checkpoints are in progress (bead bd-vz7.16). Until they are validated the pair
-descriptors in `deploy/gfx1100/` set no spill keys, and the checkpoint endpoints
-should not be called on a pair.
+On a two-card pair, checkpoints work with a loom-serve that carries the ring
+checkpoint change ("Apply checkpoint controls and resumes across every shard
+of a ring", in `tp/r9700-merged`). Measured
+through the router on the R9700 host: a second session turn came back with 1997
+of 2014 prompt tokens cached and recalled the planted number; a pin returned 201,
+suspend returned 200 with 416612352 bytes parked in host RAM, a resume in a new
+session came back with 2202 of 2220 cached and the right answer, and release
+returned 200. Checkpoint `POST`s take an empty body; `{}` is refused with 400.
+Spilling a pair's snapshot to disk past the RAM budget, and park/wake eviction,
+have not been exercised on a pair. Older builds refuse a pair resume with
+`checkpoint is not pinned`.
 
 ### Mutual exclusion
 
