@@ -30,8 +30,10 @@ from "Qualify system-scope atomics" up) with `loom-router`,
 and `tool_policy_test.py`; the merge keeps both sides.
 
 The spill RAM budget is 10 percent rather than the W7900's 35 because this host
-is a container capped at 64 GiB; two replicas at 35 percent would park 70 percent
-of the memory that exhausted the container once already.
+is a container capped at 64 GiB. The percentage applies to each shard, so a
+replica parks up to 20 percent (12.8 GiB) in RAM and the two replicas up to 40
+percent; at 35 percent the four shards could ask for 140 percent of the memory
+that exhausted the container once already.
 
 The single-pair `loom-serve.service` this host used before is **disabled**; do
 not start it alongside the replicas — it competes for port 8000 and the cards.
@@ -276,9 +278,19 @@ of 2014 prompt tokens cached and recalled the planted number; a pin returned 201
 suspend returned 200 with 416612352 bytes parked in host RAM, a resume in a new
 session came back with 2202 of 2220 cached and the right answer, and release
 returned 200. Checkpoint `POST`s take an empty body; `{}` is refused with 400.
-Spilling a pair's snapshot to disk past the RAM budget, and park/wake eviction,
-have not been exercised on a pair. Older builds refuse a pair resume with
-`checkpoint is not pinned`.
+Past the RAM budget a pair spills to disk: 30 checkpoints of 4234 to 12151
+prompt tokens pinned and suspended on replica A held host memory flat at about
+12.8 GiB above idle from the 25th on, with 16 files (3.89 GiB) in the spill
+directory; all 30 resumed with their own planted number and all but 17 prompt
+tokens each cached, and releasing them emptied the directory. Older builds
+refuse a pair resume with `checkpoint is not pinned`.
+
+Idle histories are not parked on a pair. The pressure-driven parking in
+"Park idle detached histories by size and wake or recompute by cost" refuses
+its keys on a tensor-parallel ring and never parks a ring shard; under
+admission pressure a pair releases idle histories, which are recomputed if
+their conversation returns. Only explicitly pinned and suspended checkpoints
+reach RAM and disk.
 
 ### Mutual exclusion
 
