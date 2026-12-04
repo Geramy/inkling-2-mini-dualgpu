@@ -24,7 +24,7 @@
 //
 // If the generator is recovered, both changes belong in it rather than here.
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 target.decl @inkling_execution
 
@@ -138,7 +138,7 @@ command.def public target(@inkling_execution) @inkling_hook_experts(%layer: inde
   %i64 = index.constant 64 : index
   %down_wave = template.apply<@inkling.tune.experts.down_wave>() : () -> (index)
   %down_w64 = index.cmp eq, %down_wave, %i64 : index
-  %shards = config.get @inkling.shards : index
+  %shards = config.get @loom.shards : index
   // A local one, because %i1 is not defined until after this point.
   %one_shard = index.constant 1 : index
   %sharded = index.cmp ugt, %shards, %one_shard : index

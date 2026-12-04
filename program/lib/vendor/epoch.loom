@@ -424,7 +424,7 @@ func.def public @text_step_v1(%state: buffer, %initialize: i32, %source_position
   %is_prefill = scalar.cmpi ne, %initialize, %c0 : i32
   %stage = scf.select %is_prefill, %prefill, %decode : i32
   // The three peer roots are passed at every shard count; the dispatch decides
-  // whether to use them from inkling.shards, which it already has.
+  // whether to use them from loom.shards, which it already has.
   //
   // A stage's binding count is a property of the STAGE, not of a call site, so
   // every call dispatching this stage must use the same arity. @epoch_once's

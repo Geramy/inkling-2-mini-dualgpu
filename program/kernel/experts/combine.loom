@@ -2,7 +2,7 @@
 // At more than one shard this is the second reduce point's publish: the sums go
 // to the peer narrowed to bf16, and @inkling_peer_reduce_pushed does not copy.
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 kernel.def export("inkling_experts_combine") @inkling_experts_combine(%n: index) {
   %c1 = index.constant 1 : index
@@ -44,7 +44,7 @@ kernel.def export("inkling_experts_combine") @inkling_experts_combine(%n: index)
       scf.yield %next : vector<8xf32>
     }
     vector.store %sum, %yv[%token, %col] : vector<8xf32>, view<[%n]x[%c2304]xf32>
-    %shards = config.get @inkling.shards : index
+    %shards = config.get @loom.shards : index
     %sharded = index.cmp ugt, %shards, %c1 : index
     scf.if %sharded {
       %push_row = index.add %pushed_row, %token : index

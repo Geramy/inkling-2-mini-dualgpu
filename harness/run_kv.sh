@@ -7,10 +7,10 @@ LABEL=$1; PORT=$2; GPUS=$3; PROG=${4:-}
 BIN=${BIN:-$HOME/tp/loom-serve}
 TEST=${TEST:-kvtest.py}
 D=$HOME/tp/bench/$LABEL; mkdir -p "$D" "$HOME/analysis"
-PKG=$HOME/tp/pkg-tp
+SRC=${PKG_SRC:-$HOME/tp/pkg-tp}; PKG=$SRC
 if [ -n "$PROG" ]; then
   PKG=$D/pkg; rm -rf "$PKG"; mkdir -p "$PKG"
-  cp -a "$HOME/tp/pkg-tp/." "$PKG/"; rm -rf "$PKG/program"; cp -a "$PROG" "$PKG/program"
+  cp -a "$SRC/." "$PKG/"; rm -rf "$PKG/program"; cp -a "$PROG" "$PKG/program"
 fi
 [ -n "${SPILL_DIR:-}" ] && { rm -rf "$SPILL_DIR"; mkdir -p "$SPILL_DIR"; }
 python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"

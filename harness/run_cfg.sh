@@ -1,14 +1,14 @@
 #!/bin/bash
-# usage: [BIN=path SERVE_FLAGS=... ROWS=8 NONSPECIAL=1] run_cfg.sh LABEL PORT GPUS(comma list, 1 or 2) [PROGRAM_DIR]
+# usage: [BIN=path PKG_SRC=dir SERVE_FLAGS=... ROWS=8 NONSPECIAL=1] run_cfg.sh LABEL PORT GPUS(comma list, 1 or 2) [PROGRAM_DIR]
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
 LABEL=$1; PORT=$2; GPUS=$3; PROG=${4:-}
 BIN=${BIN:-$HOME/tp/loom-serve}
 D=$HOME/tp/bench/$LABEL; mkdir -p "$D" "$HOME/analysis"
-PKG=$HOME/tp/pkg-tp
+SRC=${PKG_SRC:-$HOME/tp/pkg-tp}; PKG=$SRC
 if [ -n "$PROG" ]; then
   PKG=$D/pkg; rm -rf "$PKG"; mkdir -p "$PKG"
-  cp -a "$HOME/tp/pkg-tp/." "$PKG/"; rm -rf "$PKG/program"; cp -a "$PROG" "$PKG/program"
+  cp -a "$SRC/." "$PKG/"; rm -rf "$PKG/program"; cp -a "$PROG" "$PKG/program"
 fi
 python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"
 IFS=, read -r _ G1 <<< "$GPUS"

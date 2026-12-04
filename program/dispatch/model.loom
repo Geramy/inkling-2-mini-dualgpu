@@ -10,7 +10,7 @@ kernel.decl @inkling_prep_spans() launch(%metadata: buffer, %origins: buffer, %s
 
 kernel.decl @inkling_fork_state() launch(%span_table: buffer, %arena: buffer)
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 command.decl @inkling_peer_plan() launch(%spans: buffer)
 
@@ -95,7 +95,7 @@ command.def public target(@inkling_execution) @inkling_model() launch(%parameter
   command.serial {
     kernel.launch @inkling_prep_spans(%metadata, %origins, %span_table, %token_map) : (buffer, buffer, buffer, buffer)
     kernel.launch @inkling_fork_state(%span_table, %arena) : (buffer, buffer)
-    %shards = config.get @inkling.shards : index
+    %shards = config.get @loom.shards : index
     %c1_shard = index.constant 1 : index
     %sharded = index.cmp ugt, %shards, %c1_shard : index
     scf.if %sharded {

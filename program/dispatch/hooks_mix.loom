@@ -20,7 +20,7 @@ config.decl @inkling.dense_type : %value: index where [range(%value, 0, 1)]
 
 config.decl @inkling.mix.ctrl_chunk : %value: index where [range(%value, 64, 512), multiple_of(%value, 64)]
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 config.decl @inkling.spans : %value: index where [range(%value, 1, 2147483647)]
 
@@ -201,7 +201,7 @@ command.def public target(@inkling_execution) @inkling_hook_post_ffn(%layer: ind
   // Runs whenever the expert hook did NOT fold this in, which is every case
   // except a single-row unsharded run. The two conditions have to stay each
   // other's complement; if one changes the other must.
-  %conv_shards = config.get @inkling.shards : index
+  %conv_shards = config.get @loom.shards : index
   %conv_sharded = index.cmp ugt, %conv_shards, %i1 : index
   %needs_conv = scalar.ori %multi_rows, %conv_sharded : i1
   %w1 = command.parameter %parameters, "blk.{}.ffn_post_conv.weight"[%layer] : view<9216xf32>

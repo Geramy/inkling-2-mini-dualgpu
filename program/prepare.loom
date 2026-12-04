@@ -70,10 +70,10 @@ func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -
     %c1 = index.constant 1 : index
     %false = scalar.constant false : i1
     %number = scalar.constant 1 : i64
-    %shards_name = buffer.constant utf8("inkling.shards") : buffer
-    %shard_name = buffer.constant utf8("inkling.shard") : buffer
-    %decomposable_name = buffer.constant utf8("inkling.sampling_decomposable") : buffer
-    %member_error = buffer.constant utf8("inkling options accept only the integer members inkling.shards and inkling.shard, each at most once") : buffer
+    %shards_name = buffer.constant utf8("loom.shards") : buffer
+    %shard_name = buffer.constant utf8("loom.shard") : buffer
+    %decomposable_name = buffer.constant utf8("loom.sampling_decomposable") : buffer
+    %member_error = buffer.constant utf8("inkling options accept only the integer members loom.shards and loom.shard, each at most once") : buffer
     %bounded_count = scalar.assume %field_count [range(%field_count, 1, 2147483647)] : i64
     %count = index.cast %bounded_count : i64 to index
     %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
@@ -111,13 +111,13 @@ func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -
     }
     %both = scalar.andi %seen_shards, %seen_shard : i1
     %both32 = scalar.extui %both : i1 to i32
-    %pair_error = buffer.constant utf8("inkling sharded options require both inkling.shards and inkling.shard") : buffer
+    %pair_error = buffer.constant utf8("inkling sharded options require both loom.shards and loom.shard") : buffer
     func.call @require(%both32, %pair_error) : (i32, buffer)
     %flag_low = scalar.cmpi uge, %read_decomposable, %c0_i64 : i64
     %flag_high = scalar.cmpi ule, %read_decomposable, %c1_i64 : i64
     %flag_ok = scalar.andi %flag_low, %flag_high : i1
     %flag32 = scalar.extui %flag_ok : i1 to i32
-    %flag_error = buffer.constant utf8("inkling.sampling_decomposable must be 0 or 1") : buffer
+    %flag_error = buffer.constant utf8("loom.sampling_decomposable must be 0 or 1") : buffer
     func.call @require(%flag32, %flag_error) : (i32, buffer)
     scf.yield %read_shards, %read_shard, %read_decomposable : i64, i64, i64
   }
@@ -143,17 +143,17 @@ func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -
   %c18 = scalar.constant 18 : i64
   %positive = scalar.cmpi uge, %shards, %c1_i64 : i64
   %positive32 = scalar.extui %positive : i1 to i32
-  %positive_error = buffer.constant utf8("inkling.shards must be at least 1") : buffer
+  %positive_error = buffer.constant utf8("loom.shards must be at least 1") : buffer
   func.call @require(%positive32, %positive_error) : (i32, buffer)
   %blocks_ok = scalar.cmpi ule, %shards, %c18 : i64
   %blocks32 = scalar.extui %blocks_ok : i1 to i32
-  %blocks_error = buffer.constant utf8("inkling.shards exceeds the 18 NVFP4 blocks of the 1152 expert channels") : buffer
+  %blocks_error = buffer.constant utf8("loom.shards exceeds the 18 NVFP4 blocks of the 1152 expert channels") : buffer
   func.call @require(%blocks32, %blocks_error) : (i32, buffer)
   %kv_total = scalar.constant 8 : i64
   %kv_rem = scalar.remui %kv_total, %shards : i64
   %kv_whole = scalar.cmpi eq, %kv_rem, %c0_i64 : i64
   %kv32 = scalar.extui %kv_whole : i1 to i32
-  %kv_error = buffer.constant utf8("inkling.shards must divide the 8 attention KV heads so every card owns whole heads") : buffer
+  %kv_error = buffer.constant utf8("loom.shards must divide the 8 attention KV heads so every card owns whole heads") : buffer
   func.call @require(%kv32, %kv_error) : (i32, buffer)
   %oproj_cols = scalar.constant 3072 : i64
   %oproj_share = scalar.divui %oproj_cols, %shards : i64
@@ -161,11 +161,11 @@ func.def @shard_identity(%options: buffer, %fields: buffer, %field_count: i64) -
   %oproj_rem = scalar.remui %oproj_share, %c256_i64 : i64
   %oproj_ok = scalar.cmpi eq, %oproj_rem, %c0_i64 : i64
   %oproj32 = scalar.extui %oproj_ok : i1 to i32
-  %oproj_error = buffer.constant utf8("inkling.shards must leave each card a multiple of 256 of the 3072 attention output projection columns") : buffer
+  %oproj_error = buffer.constant utf8("loom.shards must leave each card a multiple of 256 of the 3072 attention output projection columns") : buffer
   func.call @require(%oproj32, %oproj_error) : (i32, buffer)
   %index_ok = scalar.cmpi ult, %shard, %shards : i64
   %index32 = scalar.extui %index_ok : i1 to i32
-  %index_error = buffer.constant utf8("inkling.shard must be below inkling.shards") : buffer
+  %index_error = buffer.constant utf8("loom.shard must be below loom.shards") : buffer
   func.call @require(%index32, %index_error) : (i32, buffer)
   func.return %shards, %shard, %decomposable : i64, i64, i64
 }
@@ -185,9 +185,9 @@ func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %p
   func.call @config_i64(%stage, %pool_key, %pool) : (i32, buffer, i64)
   %packet_key = buffer.constant utf8("inkling.packet_capacity") : buffer
   func.call @config_i64(%stage, %packet_key, %packet_capacity) : (i32, buffer, i64)
-  %shards_key = buffer.constant utf8("inkling.shards") : buffer
+  %shards_key = buffer.constant utf8("loom.shards") : buffer
   func.call @config_i64(%stage, %shards_key, %shards) : (i32, buffer, i64)
-  %shard_key = buffer.constant utf8("inkling.shard") : buffer
+  %shard_key = buffer.constant utf8("loom.shard") : buffer
   func.call @config_i64(%stage, %shard_key, %shard) : (i32, buffer, i64)
   // The expert channel blocks this card owns. The 1152 expert channels are 18
   // NVFP4 blocks of 64, spread as 18 / shards blocks a card with the first
@@ -299,10 +299,10 @@ func.def @declare_stage(%tokens: i64, %spans: i64, %context: i64, %pool: i64, %p
   // top_k > 1 gather the peer's slice of their own logit row, so every mode
   // draws exactly what a whole head draws.
   //
-  // inkling.sampling_decomposable chooses residency only: whether this card
+  // loom.sampling_decomposable chooses residency only: whether this card
   // holds just its slice of output.weight or the whole matrix. It has to agree
   // with the package's weights.loom, which reads the same member.
-  %decomposable_key = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+  %decomposable_key = buffer.constant utf8("loom.sampling_decomposable") : buffer
   func.call @config_i64(%stage, %decomposable_key, %decomposable) : (i32, buffer, i64)
   // A row with top_p < 1 or top_k > 1 gathers its peer's logit slice through
   // one slot a resident row, since every live sampled row holds one.
@@ -541,7 +541,7 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   // zero-byte declaration, so a minimum extent is the only option left.
   //
   // At one shard nothing reads them: the reduce is guarded inside the dispatch
-  // on inkling.shards, so its launches are not in the instruction stream at all
+  // on loom.shards, so its launches are not in the instruction stream at all
   // rather than merely operating on small buffers.
   //
   // All three are declared at EVERY shard count, with stub extents at one.
@@ -559,18 +559,18 @@ func.def public @text_prepare_v1(%prefill: i64, %context: i64, %pool: i64, %rows
   // The fetch is unconditional because the control program has no way to learn
   // the shard count: stage config belongs to the dispatch, and the ten-word
   // control state is fully used by lib/vendor/epoch.loom. Deciding in the
-  // dispatch is right - that is where inkling.shards already is - but the
+  // dispatch is right - that is where loom.shards already is - but the
   // FETCH has to happen before that decision, so the roots must exist.
   //
   // runtime/program/preparation.c:766 rejects a zero-byte declaration, so the
   // minimum is a stub rather than nothing. At one shard nothing READS them: the
-  // reduce is guarded on inkling.shards inside the dispatch, so its launches
+  // reduce is guarded on loom.shards inside the dispatch, so its launches
   // are absent from the recorded command entirely.
   //
   // The ten-word control state is NOT the channel for any of this: all ten
   // words are read by lib/vendor/epoch.loom, and words 3 through 9 are dead
   // only because this model rejects drafting. "Currently unused" is not "free",
-  // so none was taken. The dispatch reads inkling.shards from stage config
+  // so none was taken. The dispatch reads loom.shards from stage config
   // instead, which is where the information already is.
   %sharded = scalar.cmpi ugt, %shards, %c1_i64 : i64
   %stub_bytes = scalar.constant 256 : i64

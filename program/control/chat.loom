@@ -946,9 +946,9 @@ func.def public @text_request_defaults_v1(%options: buffer) -> (buffer) {
   // that carries the sampling defaults. Those two members belong to the
   // preparation program, which reads them itself, so the chat policy passes
   // over them instead of reporting them as unknown sampling options.
-  %shards_member = buffer.constant utf8("inkling.shards") : buffer
-  %shard_member = buffer.constant utf8("inkling.shard") : buffer
-  %decomposable_member = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+  %shards_member = buffer.constant utf8("loom.shards") : buffer
+  %shard_member = buffer.constant utf8("loom.shard") : buffer
+  %decomposable_member = buffer.constant utf8("loom.sampling_decomposable") : buffer
   %true = scalar.constant true : i1
   %false = scalar.constant false : i1
   %seen = scf.for %i = [%c0 to %extent step %c1](%before = %false : i1) -> (i1) {

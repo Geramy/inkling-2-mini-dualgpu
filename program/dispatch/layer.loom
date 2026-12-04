@@ -34,7 +34,7 @@ func.decl pure @inkling_layer_is_global(%layer: index) -> (i1)
 
 func.decl pure @inkling_layer_in_loop(%layer: index) -> (i1)
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 config.decl @inkling.capture_id : %value: index where [range(%value, 0, 1024)]
 
@@ -131,7 +131,7 @@ command.def public @inkling_visit(%layer: index, %visit: index, %pass: index) la
   %stop = config.get @inkling.stop_after : index
   // Whether this card is one of several. At one shard both reduce points below
   // are absent from the recorded command rather than present and inert.
-  %shards = config.get @inkling.shards : index
+  %shards = config.get @loom.shards : index
   %sharded = index.cmp ugt, %shards, %k1 : index
   command.serial {
     %go0 = index.cmp ugt, %stop, %k0 : index

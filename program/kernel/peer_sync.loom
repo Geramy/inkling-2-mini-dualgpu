@@ -92,9 +92,9 @@
 
 target.decl @inkling_execution
 
-config.decl @inkling.shard : %value: index where [range(%value, 0, 7)]
+config.decl @loom.shard : %value: index where [range(%value, 0, 7)]
 
-config.decl @inkling.shards : %value: index where [range(%value, 1, 8)]
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 
 config.decl @inkling.hidden : %value: index where [range(%value, 1, 2304)]
 
@@ -388,8 +388,8 @@ kernel.def export("inkling_peer_gate") @inkling_peer_gate(%mode: index) {
 } launch(%mode_in: index, %flags: buffer, %spans: buffer, %pushed: buffer, %pushed_at: offset) {
   %one32 = scalar.constant 1 : i32
   %zero32 = scalar.constant 0 : i32
-  %shard = config.get @inkling.shard : index
-  %shards = config.get @inkling.shards : index
+  %shard = config.get @loom.shard : index
+  %shards = config.get @loom.shards : index
   %published_word = index.constant 0 : index
   %step_word = index.constant 22 : index
   %digest_word = index.constant 16 : index
@@ -496,7 +496,7 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
   %c16 = index.constant 16 : offset
   %threads = index.constant 256 : index
   %hidden = config.get @inkling.hidden : index
-  %shard = config.get @inkling.shard : index
+  %shard = config.get @loom.shard : index
   %step_word = index.constant 22 : index
   %zero32 = scalar.constant 0 : i32
   // This step's verdict, written by the gate's step 3 or by an await expiry.
@@ -587,7 +587,7 @@ kernel.def export("inkling_peer_accumulate") @inkling_peer_accumulate(%rows: ind
 }
 
 // One reduce point: the four protocol steps as the six launches they require.
-// Launched twice a visit by the dispatch, which guards both on inkling.shards
+// Launched twice a visit by the dispatch, which guards both on loom.shards
 // so that at one shard none of this is in the instruction stream.
 //
 // %partial is the buffer being reduced in place - the attention output
@@ -672,7 +672,7 @@ func.def public inline @inkling_peer_head_lanes() -> (offset, offset, offset) {
 // One card's vocabulary slice, divided as prepare.loom divides it, and the
 // element stride of a gathered slice: the largest slice rounded up to 8.
 func.def public inline @inkling_peer_vocab_range(%card: index) -> (index, index, index) {
-  %shards = config.get @inkling.shards : index
+  %shards = config.get @loom.shards : index
   %vocab = index.constant 200058 : index
   %c1 = index.constant 1 : index
   %c7 = index.constant 7 : index
@@ -768,7 +768,7 @@ kernel.def export("inkling_peer_head_publish") @inkling_peer_head_publish(%rows:
   }
   %gathers = func.call @inkling_peer_head_gathers(%row, %live, %fast) : (index, i1, i1) -> (i1)
   scf.if %gathers {
-    %shard = config.get @inkling.shard : index
+    %shard = config.get @loom.shard : index
     %first, %count, %stride = func.call @inkling_peer_vocab_range(%shard) : (index) -> (index, index, index)
     %row_elements = index.mul %row, %stride_row : index
     %source_base = index.add %row_elements, %first : index
@@ -807,8 +807,8 @@ kernel.def export("inkling_peer_head_combine") @inkling_peer_head_combine(%rows:
   %o16 = index.constant 16 : offset
   %stride_row = index.constant 200064 : index
   %zero32 = scalar.constant 0 : i32
-  %shard = config.get @inkling.shard : index
-  %shards = config.get @inkling.shards : index
+  %shard = config.get @loom.shard : index
+  %shards = config.get @loom.shards : index
   %step_word = index.constant 22 : index
   %verdict_origin = func.call @inkling_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
   %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
@@ -940,7 +940,7 @@ kernel.def export("inkling_peer_race_combine") @inkling_peer_race_combine(%rows:
   %sign = scalar.constant -2147483648 : i32
   %shift = scalar.constant 32 : i64
   %true = scalar.constant true : i1
-  %shard = config.get @inkling.shard : index
+  %shard = config.get @loom.shard : index
   %step_word = index.constant 22 : index
   %verdict_origin = func.call @inkling_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
   %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>

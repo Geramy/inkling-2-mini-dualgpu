@@ -108,8 +108,8 @@ func.def @slice_identity(%options: buffer) -> (i64, i64) {
     %c0 = index.constant 0 : index
     %c1 = index.constant 1 : index
     %number = scalar.constant 1 : i64
-    %shards_name = buffer.constant utf8("inkling.shards") : buffer
-    %shard_name = buffer.constant utf8("inkling.shard") : buffer
+    %shards_name = buffer.constant utf8("loom.shards") : buffer
+    %shard_name = buffer.constant utf8("loom.shard") : buffer
     %bounded = scalar.assume %field_count [range(%field_count, 1, 2147483647)] : i64
     %count = index.cast %bounded : i64 to index
     %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
@@ -405,7 +405,7 @@ func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
     %head_name = buffer.constant utf8("output.weight") : buffer
     %is_head = func.call @key_equals(%key, %head_name) : (buffer, buffer) -> (i1)
     %head_result = scf.if %is_head -> (i64) {
-      %decomp_name = buffer.constant utf8("inkling.sampling_decomposable") : buffer
+      %decomp_name = buffer.constant utf8("loom.sampling_decomposable") : buffer
       %decomposable = func.call @option_i64(%options, %decomp_name, %zero) : (buffer, buffer, i64) -> (i64)
       %splits_head = scalar.cmpi ne, %decomposable, %zero : i64
       %head_bytes = scf.if %splits_head -> (i64) {
