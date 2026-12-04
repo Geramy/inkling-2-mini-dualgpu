@@ -1,0 +1,15 @@
+[Unit]
+Description=loom-router in front of the two loom-serve replicas
+After=loom-serve-a.service loom-serve-b.service
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/tp/loom-router --config=%h/tp/router.json
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/tp/router.log
+StandardError=append:%h/tp/router.log
+
+[Install]
+WantedBy=default.target

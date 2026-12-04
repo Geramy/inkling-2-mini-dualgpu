@@ -1,0 +1,35 @@
+{
+  "name": "inkling-2-mini-shard1",
+  "device": "gpu1",
+  "pool": "store.1",
+  "ring_pool": "ring.1",
+  "model": {
+    "path": "%h/tp/pkg-tp/model.json",
+    "preset": "chat-r9700"
+  },
+  "definition": {
+    "kind": "text",
+    "context_capacity": 262144,
+    "rows": 8,
+    "pending_requests": 128,
+    "checkpoint_capacity": 64,
+    "spill_directory": "%h/tp/service-%r/spill",
+    "spill_ram_percent": 10,
+    "nonspecial_tokens": [
+      "<|message_user|>",
+      "<|message_model|>",
+      "<|message_system|>",
+      "<|message_tool|>",
+      "<|content_text|>",
+      "<|content_image|>",
+      "<|content_thinking|>",
+      "<|content_xml|>",
+      "<|content_tool_error|>",
+      "<|content_invoke_tool_json|>",
+      "<|content_invoke_tool_text|>",
+      "<|end_message|>"
+    ]
+  },
+  "shards": 2,
+  "shard": 1
+}

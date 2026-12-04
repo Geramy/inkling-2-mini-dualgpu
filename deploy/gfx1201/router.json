@@ -1,0 +1,8 @@
+{
+  "listen": "0.0.0.0:8000",
+  "connections": 256,
+  "instances": [
+    {"name": "a", "address": "127.0.0.1:8001", "models": ["inkling-2-mini"]},
+    {"name": "b", "address": "127.0.0.1:8002", "models": ["inkling-2-mini"]}
+  ]
+}

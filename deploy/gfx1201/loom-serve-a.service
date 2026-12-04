@@ -1,0 +1,18 @@
+[Unit]
+Description=loom-serve dual-card replica A (GPUs 0 and 1)
+After=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+WorkingDirectory=%h/tp
+ExecStart=%h/tp/loom-serve --devices=%h/tp/service-a/devices.json --model=%h/tp/service-a/deploy-s0.json --model=%h/tp/service-a/deploy-s1.json --connections=256 --held_requests=128 --listen=127.0.0.1:8001
+Restart=on-failure
+RestartSec=60
+StandardOutput=append:%h/tp/service-a/loom-serve.log
+StandardError=append:%h/tp/service-a/loom-serve.log
+LimitMEMLOCK=infinity
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target
