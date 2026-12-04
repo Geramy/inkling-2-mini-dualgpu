@@ -6,17 +6,33 @@ Two machines are described. The first part is the 4x R9700 machine (gfx1201,
 
 ## R9700 host (gfx1201, 10.10.12.41)
 
-Two-card tensor-parallel Inkling-2-Mini, served at `http://10.10.12.41:8000`
-as a `systemd --user` unit owned by `nexus`.
+The same layout as the W7900 host: two dual-card replicas, each a `systemd --user`
+`loom-serve` running the two-card tensor-parallel program on one pair of cards,
+behind `loom-router` on port 8000. Clients name the model `inkling-2-mini`.
 
 | | |
 |---|---|
-| unit | `loom-serve.service` (`~nexus/.config/systemd/user/`) |
-| endpoint | `http://10.10.12.41:8000` — models `tp0`, `tp1` |
-| config | `/home/nexus/tp/service/` — `devices.json`, `deploy-s0.json`, `deploy-s1.json` |
-| log | `/home/nexus/tp/service/loom-serve.log` |
-| geometry | `shards: 2`, `context_capacity: 262144`, `rows: 4` |
-| persistence | `enabled`, and `Linger=yes` so it survives logout and reboot |
+| replica A | `loom-serve-a.service`, cards 0 and 1, `127.0.0.1:8001`, config `~/tp/service-a/` |
+| replica B | `loom-serve-b.service`, cards 2 and 3, `127.0.0.1:8002`, config `~/tp/service-b/` |
+| router | `loom-router.service`, `~/tp/loom-router --config=~/tp/router.json`, `0.0.0.0:8000`, log `~/tp/router.log` |
+| models | `inkling-2-mini` (shard 0) and `inkling-2-mini-shard1` on both replicas |
+| geometry | `shards: 2`, `context_capacity: 262144`, `rows: 8`, `pending_requests: 128`, `checkpoint_capacity: 64`, `spill_ram_percent: 10`, store pools `29gib` |
+| sources | `deploy/gfx1201/`, installed by `bash deploy/gfx1201/install.sh` |
+| binaries | `~/tp/loom-serve`, `~/tp/loom-router`, built from hrx-system `tp/r9700-merged` |
+| persistence | all three enabled at boot, `Linger=yes` |
+
+`tp/r9700-merged` on the host is the fork's `loom-serve-spill-io-off-owner` (the
+top of the PR stack, which carries every PR from "Qualify system-scope atomics"
+up) with `loom-router` and `loom-serve-tool-args-object` merged in.
+`loom-serve-tool-call-type-default` and `loom-serve-tool-name-from-call-id`
+conflict with that merge in `chat.c` and `tool_policy_test.py` and are not in it.
+
+The spill RAM budget is 10 percent rather than the W7900's 35 because this host
+is a container capped at 64 GiB; two replicas at 35 percent would park 70 percent
+of the memory that exhausted the container once already.
+
+The single-pair `loom-serve.service` this host used before is **disabled**; do
+not start it alongside the replicas — it competes for port 8000 and the cards.
 
 ## On and off
 
@@ -24,15 +40,21 @@ as a `systemd --user` unit owned by `nexus`.
 ssh nexus@10.10.12.41
 export XDG_RUNTIME_DIR=/run/user/1001
 
-systemctl --user start   loom-serve     # on
-systemctl --user stop    loom-serve     # off
-systemctl --user restart loom-serve
-systemctl --user is-active loom-serve
-tail -f /home/nexus/tp/service/loom-serve.log
+systemctl --user start loom-serve-a loom-serve-b loom-router     # on
+systemctl --user stop  loom-router loom-serve-a loom-serve-b     # off
+systemctl --user is-active loom-serve-a loom-serve-b loom-router
+curl -s http://10.10.12.41:8000/router/status
+tail -f ~/tp/service-a/loom-serve.log ~/tp/service-b/loom-serve.log ~/tp/router.log
 ```
 
-Boot behaviour: `enable` to start at boot, `disable` to stop that. It is
+Stop the router first and start it last, so clients see one clean gap instead
+of a router forwarding to a replica that is going away.
+
+Boot behaviour: `enable` to start at boot, `disable` to stop that. All three are
 currently **enabled**.
+
+Rebuild after pulling program changes: `bash harness/rebuild.sh` installs
+`program/` and the package files into `~/tp/pkg-tp`, then restart the replicas.
 
 ## Is it actually serving?
 
@@ -40,16 +62,18 @@ Registration proves nothing — the Loom program parses **lazily at the first
 request**. Readiness, then one real request:
 
 ```bash
-curl -s http://10.10.12.41:8000/v1/status      # wait for "ready"
-curl -s http://10.10.12.41:8000/v1/models      # expect tp0 AND tp1
+curl -s http://10.10.12.41:8000/router/status  # both replicas healthy, models ready
+curl -s http://127.0.0.1:8001/v1/models        # on the host: expect inkling-2-mini AND inkling-2-mini-shard1
 
 curl -s http://10.10.12.41:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"tp0","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":60,"temperature":0}'
+  -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"What is 17 times 23? Reply with only the number."}],"max_tokens":200,"temperature":0}'
 ```
 
-The answer must be `391`. Two models listed means both shards registered; a
-correct answer means the exchange ran.
+The answer must be `391`. Both shard models listed means both shards registered;
+a correct answer means the exchange ran. Send one request to each replica
+(`:8001`, `:8002` on the host) after a start — a cold replica compiles its
+program on the first request.
 
 Reasoning arrives in `reasoning_content`, separate from `content`. The model
 thinks by **default at `high`** (`llm_config.json`: `thinking: always`,
@@ -99,16 +123,17 @@ value.
 
 ## Changing geometry
 
-Edit `/home/nexus/tp/service/deploy-s0.json` and `-s1.json` — `definition.rows`
-for stream count, `definition.context_capacity` for context (divisible by 64) —
-then restart. Capacity measured ~16 KiB per position per card, so context and
-rows both cost VRAM; at 262144 × 4 the footprint has headroom on 32,624 MiB
-cards, but a large increase in either can exhaust them.
+Edit `deploy/gfx1201/deploy-s0.json` and `-s1.json` in the repo —
+`definition.rows` for streams per replica, `definition.context_capacity` for
+context (divisible by 64) — commit, pull on the host, rerun
+`bash deploy/gfx1201/install.sh`, and restart the replicas. `install.sh` rewrites
+`~/tp/service-a/` and `~/tp/service-b/` from those documents, so hand edits
+there are overwritten. Context and rows both cost VRAM (~16 KiB per position per
+card measured), and the store pools are capped at 29 GiB per card.
 
-The unit's flags are the real ones: `--devices=`, repeated `--model=` (not
-`--deploy=`), and `--listen=host:port` (not `--port=`). Default binding would be
-`127.0.0.1:8080`, which is unreachable from the network, so it binds
-`0.0.0.0:8000` explicitly.
+The units' flags are the real ones: `--devices=`, repeated `--model=` (not
+`--deploy=`), and `--listen=host:port` (not `--port=`). The replicas bind
+`127.0.0.1` and only the router listens on the network.
 
 ## W7900 host (gfx1100, 10.6.132.151)
 
