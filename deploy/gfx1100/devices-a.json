@@ -7,12 +7,24 @@
     "store.0": {
       "devices": ["gpu0"],
       "placement": {"device": "gpu0"},
-      "memory_bytes": "44gib"
+      "memory_bytes": "12gib"
     },
     "store.1": {
       "devices": ["gpu1"],
       "placement": {"device": "gpu1"},
-      "memory_bytes": "44gib"
+      "memory_bytes": "12gib"
+    },
+    "state.0": {
+      "devices": ["gpu0"],
+      "placement": {"device": "gpu0"},
+      "pool_backing": "fixed",
+      "memory_bytes": "30gib"
+    },
+    "state.1": {
+      "devices": ["gpu1"],
+      "placement": {"device": "gpu1"},
+      "pool_backing": "fixed",
+      "memory_bytes": "30gib"
     },
     "ring.0": {
       "devices": ["gpu0", "gpu1"],

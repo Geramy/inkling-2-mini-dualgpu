@@ -3,6 +3,7 @@
   "device": "gpu0",
   "pool": "store.0",
   "ring_pool": "ring.0",
+  "state_pool": "state.0",
   "model": {
     "path": "%h/tp/pkg-tp/model.json",
     "preset": "chat-r9700"
@@ -12,9 +13,12 @@
     "context_capacity": 262144,
     "rows": 8,
     "pending_requests": 128,
-    "checkpoint_capacity": 64,
+    "checkpoint_capacity": 4,
+    "session_cache_capacity": 4,
+    "prefix_cache_capacity": 0,
     "spill_directory": "%h/tp/service-%r/spill",
-    "spill_ram_percent": 35,
+    "spill_ram_bytes": 40000000000,
+    "spill_file_prefix": "replica-%r",
     "nonspecial_tokens": [
       "<|message_user|>",
       "<|message_model|>",
